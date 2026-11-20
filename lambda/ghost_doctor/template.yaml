@@ -1,0 +1,34 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Watch Age — Ghost Doctor Lambda (Kiroween 2026)
+
+Globals:
+  Function:
+    Timeout: 15
+    Runtime: python3.12
+    MemorySize: 256
+    Environment:
+      Variables:
+        GEMINI_API_KEY: !Sub '{{resolve:ssm:/watchage/gemini_api_key}}'
+
+Resources:
+  GhostDoctorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: WatchAgeGhostDoctor
+      Handler: index.handler
+      CodeUri: .
+      Description: >
+        Accepts health summary JSON, calls Gemini, returns
+        creepy ghost-doctor narration (≤ 300 words). API key in env only.
+      Events:
+        GhostDoctorApi:
+          Type: HttpApi
+          Properties:
+            Path: /ghost
+            Method: post
+
+Outputs:
+  GhostDoctorUrl:
+    Description: HTTP API endpoint — set as GHOST_DOCTOR_URL in app/local.properties
+    Value: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/ghost'

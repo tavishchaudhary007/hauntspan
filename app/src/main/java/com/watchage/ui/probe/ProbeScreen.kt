@@ -1,0 +1,73 @@
+package com.watchage.ui.probe
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.watchage.data.db.HealthSnapshot
+
+@Composable
+fun ProbeScreen(viewModel: ProbeViewModel = hiltViewModel()) {
+    val snapshot by viewModel.latestSnapshot.collectAsState()
+    val status by viewModel.exportStatus.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text("Raw Health Probe", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(16.dp))
+
+        if (snapshot == null) {
+            Text("No data yet — run a sync first.")
+        } else {
+            snapshot?.let { ProbeTable(it) }
+        }
+
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = { viewModel.exportJson() }) {
+            Text("Export JSON")
+        }
+        status?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun ProbeTable(s: HealthSnapshot) {
+    @Composable
+    fun Row(label: String, value: String) {
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+        }
+        Divider()
+    }
+
+    Row("Date", s.date)
+    Row("Sleep duration (h)", s.sleepDurationHours?.format(2) ?: "—")
+    Row("Sleep SRI", s.sleepRegularityIndex?.format(1) ?: "—")
+    Row("Steps/day", s.stepsPerDay?.toLong()?.toString() ?: "—")
+    Row("HR zones 1–3 (min/wk)", s.hrZonesLowMinPerWeek?.format(1) ?: "—")
+    Row("HR zones 4–5 (min/wk)", s.hrZonesHighMinPerWeek?.format(1) ?: "—")
+    Row("Strength (min/wk)", s.strengthMinPerWeek?.format(1) ?: "—")
+    Row("VO2max (mL/kg/min)", s.vo2MaxMlKgMin?.format(1) ?: "—")
+    Row("Resting HR (bpm)", s.restingHrBpm?.format(1) ?: "—")
+    Row("Lean mass fraction", s.leanMassFraction?.format(3) ?: "—")
+    Row("Chronological age", s.chronologicalAge?.format(1) ?: "—")
+}
+
+private fun Double.format(decimals: Int) = "%.${decimals}f".format(this)

@@ -1,0 +1,13 @@
+{
+  "hooks": [
+    {
+      "name": "Run unit tests on Kotlin save",
+      "event": "file:save",
+      "pattern": "**/*.kt",
+      "command": ".\\gradlew testDebugUnitTest",
+      "workingDirectory": "${workspaceRoot}",
+      "runInBackground": true,
+      "showOutput": "onFailure"
+    }
+  ]
+}
