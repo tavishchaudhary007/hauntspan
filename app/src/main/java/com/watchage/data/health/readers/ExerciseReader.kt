@@ -1,101 +1,149 @@
 package com.watchage.data.health.readers
 
-import com.samsung.android.sdk.healthdata.HealthConstants
-import com.samsung.android.sdk.healthdata.HealthDataResolver
-import com.samsung.android.sdk.healthdata.HealthDataStore
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
-import java.util.concurrent.TimeUnit
+import com.samsung.android.sdk.health.data.HealthDataStore
+import com.samsung.android.sdk.health.data.data.entries.ExerciseSession
+import com.samsung.android.sdk.health.data.request.DataType
+import com.samsung.android.sdk.health.data.request.DataTypes
+import com.samsung.android.sdk.health.data.request.InstantTimeFilter
+import com.samsung.android.sdk.health.data.request.Ordering
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import kotlin.math.max
 
 data class ExerciseData(
-    /** HR zones 1–3 (moderate aerobic) minutes in the last 7 days. */
-    val zonesLowMinPerWeek: Double?,
-    /** HR zones 4–5 (vigorous aerobic) minutes in the last 7 days. */
-    val zonesHighMinPerWeek: Double?,
-    /** Muscle-strengthening minutes in the last 7 days. */
-    val strengthMinPerWeek: Double?,
-    /** VO2max (mL/kg/min) as reported by Samsung Health, if available. */
-    val vo2MaxMlKgMin: Double?
+    val vo2MaxMlKgMin: Double? = null,
+    val isVo2MaxStale: Boolean = false,
+    val zonesLowMinPerWeek: Double? = null,
+    val zonesHighMinPerWeek: Double? = null,
+    val strengthMinPerWeek: Double? = null,
+    val hrMaxBpm: Double? = null,
+    val outdoorRunsCount: Int = 0
 )
 
+/**
+ * Reads exercise sessions from Samsung Health Data SDK v1.1.0 and computes
+ * VO2max, strength training minutes/week, HRmax, and Karvonen HR zones 1–3 and 4–5.
+ */
 class ExerciseReader(private val store: HealthDataStore) {
 
-    // Samsung Health exercise type IDs for strength activities
-    // [Design choice] Based on Samsung Health SDK ExerciseConstants
-    private val strengthTypes = setOf(
-        HealthConstants.Exercise.ExerciseType.WEIGHT_MACHINE,
-        HealthConstants.Exercise.ExerciseType.CHIN_UP,
-        HealthConstants.Exercise.ExerciseType.PUSH_UP,
-        HealthConstants.Exercise.ExerciseType.SIT_UP,
-        HealthConstants.Exercise.ExerciseType.FREE_WEIGHTS,
-        HealthConstants.Exercise.ExerciseType.EXERCISE_BIKE,
-        HealthConstants.Exercise.ExerciseType.ROWING_MACHINE
-    )
+    suspend fun read(
+        chronologicalAge: Double = 40.0,
+        restingHrBpm: Double? = 60.0
+    ): ExerciseData {
+        return try {
+            val now = Instant.now()
+            // 90 days for VO2max per SPEC Sec 8.1
+            val startInstant90d = now.minus(90, ChronoUnit.DAYS)
+            val startInstant28d = now.minus(28, ChronoUnit.DAYS)
 
-    suspend fun read(chronologicalAge: Double = 40.0): ExerciseData = suspendCancellableCoroutine { cont ->
-        val resolver = HealthDataResolver(store, null)
-        val endMs = System.currentTimeMillis()
-        val startMs = endMs - TimeUnit.DAYS.toMillis(7)
+            val request = DataTypes.EXERCISE.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(startInstant90d, now))
+                .setOrdering(Ordering.DESC)
+                .build()
 
-        val request = HealthDataResolver.ReadRequest.Builder()
-            .setDataType(HealthConstants.Exercise.HEALTH_DATA_TYPE)
-            .setLocalTimeRange(
-                HealthConstants.Exercise.START_TIME,
-                HealthConstants.Exercise.TIME_OFFSET,
-                startMs,
-                endMs
-            )
-            .build()
+            val response = store.readData(request)
+            val allSessions = mutableListOf<ExerciseSession>()
 
-        try {
-            resolver.read(request).setResultListener { result ->
-                result.use { r ->
-                    var zonesLow = 0.0
-                    var zonesHigh = 0.0
-                    var strength = 0.0
-                    var vo2max: Double? = null
-
-                    // Estimated HRmax using 220-age rule [Tanaka et al. 2001 JACC]
-                    val hrMax = 220.0 - chronologicalAge
-                    // 70% HRR threshold (moderate/vigorous boundary) assuming RHR=60
-                    val hrModerateLow = hrMax * 0.40
-                    val hrModerateHigh = hrMax * 0.70
-
-                    val it = r.iterator()
-                    while (it.hasNext()) {
-                        val row = it.next()
-                        val type = runCatching { row.getInt(HealthConstants.Exercise.EXERCISE_TYPE) }.getOrNull() ?: continue
-                        val durationMs = runCatching { row.getLong(HealthConstants.Exercise.DURATION) }.getOrNull() ?: continue
-                        val avgHr = runCatching { row.getDouble(HealthConstants.Exercise.MEAN_HEART_RATE) }.getOrNull()
-                        val durationMin = durationMs / 60_000.0
-
-                        // VO2max: use the highest reported value
-                        val v = runCatching { row.getDouble(HealthConstants.Exercise.VO2_MAX) }.getOrNull()
-                        if (v != null && v > 0) vo2max = maxOf(vo2max ?: 0.0, v)
-
-                        if (strengthTypes.contains(type)) {
-                            strength += durationMin
-                        } else if (avgHr != null) {
-                            when {
-                                avgHr >= hrModerateHigh -> zonesHigh += durationMin
-                                avgHr >= hrModerateLow -> zonesLow += durationMin
-                                // below moderate: not counted
-                            }
-                        }
-                    }
-
-                    cont.resume(
-                        ExerciseData(
-                            zonesLowMinPerWeek = zonesLow.takeIf { it > 0 },
-                            zonesHighMinPerWeek = zonesHigh.takeIf { it > 0 },
-                            strengthMinPerWeek = strength.takeIf { it > 0 },
-                            vo2MaxMlKgMin = vo2max
-                        )
-                    )
+            for (point in response.dataList) {
+                val sessions = runCatching { point.getValue(DataType.ExerciseType.SESSIONS) }.getOrNull()
+                if (!sessions.isNullOrEmpty()) {
+                    allSessions.addAll(sessions)
                 }
             }
+
+            if (allSessions.isEmpty()) {
+                val tanakaHrMax = 208.0 - 0.7 * chronologicalAge
+                return ExerciseData(hrMaxBpm = tanakaHrMax)
+            }
+
+            // 1. VO2max from outdoor runs in last 90 days (SPEC Sec 8.1: >=2 readings; flag stale if no run in ~60 days)
+            val runTypes = setOf(
+                DataType.ExerciseType.PredefinedExerciseType.RUNNING,
+                DataType.ExerciseType.PredefinedExerciseType.TRACK_RUNNING
+            )
+            val runSessions = allSessions.filter { it.exerciseType in runTypes }
+            val vo2Readings = runSessions.mapNotNull { it.vo2Max?.toDouble() }.filter { it > 10.0 && it < 90.0 }
+
+            val medianVo2 = if (vo2Readings.size >= 2) {
+                val sorted = vo2Readings.sorted()
+                val mid = sorted.size / 2
+                if (sorted.size % 2 == 0) (sorted[mid - 1] + sorted[mid]) / 2.0 else sorted[mid]
+            } else null
+
+            val sixtyDaysAgo = now.minus(60, ChronoUnit.DAYS)
+            val isVo2Stale = runSessions.none { it.startTime >= sixtyDaysAgo }
+
+            // 2. HRmax = max(Tanaka 208 - 0.7*age, highest sustained workout HR) (SPEC Sec 8.1)
+            val tanakaHrMax = 208.0 - 0.7 * chronologicalAge
+            val highestWorkoutHr = allSessions.mapNotNull { it.maxHeartRate?.toDouble() }
+                .filter { it < 230.0 }
+                .maxOrNull() ?: 0.0
+            val effectiveHrMax = max(tanakaHrMax, highestWorkoutHr)
+
+            // 3. Last 4 weeks (28 days) for strength and HR zones (SPEC Sec 2.4, 2.5, 7.2)
+            val sessions28d = allSessions.filter { it.startTime >= startInstant28d }
+
+            val strengthTypes = setOf(
+                DataType.ExerciseType.PredefinedExerciseType.WEIGHT_MACHINE,
+                DataType.ExerciseType.PredefinedExerciseType.PUSH_UPS,
+                DataType.ExerciseType.PredefinedExerciseType.PULL_UPS,
+                DataType.ExerciseType.PredefinedExerciseType.SIT_UPS,
+                DataType.ExerciseType.PredefinedExerciseType.CIRCUIT_TRAINING,
+                DataType.ExerciseType.PredefinedExerciseType.PILATES,
+                DataType.ExerciseType.PredefinedExerciseType.YOGA,
+                DataType.ExerciseType.PredefinedExerciseType.STRETCHING
+            )
+
+            var totalStrengthMinutes28d = 0.0
+            var totalZoneLowMinutes28d = 0.0
+            var totalZoneHighMinutes28d = 0.0
+
+            val rhr = restingHrBpm ?: 60.0
+            val hrReserve = max(20.0, effectiveHrMax - rhr)
+
+            for (session in sessions28d) {
+                val durationMin = session.duration.toMinutes().toDouble()
+                val title = session.customTitle?.lowercase() ?: ""
+
+                // Strength check
+                val isStrength = session.exerciseType in strengthTypes ||
+                        title.contains("strength") || title.contains("weight") ||
+                        title.contains("gym") || title.contains("hiit") ||
+                        title.contains("squat") || title.contains("bench")
+
+                if (isStrength) {
+                    totalStrengthMinutes28d += durationMin
+                }
+
+                // HR zones from Karvonen (HRR):
+                // Z1-3 (moderate, 40-80% HRR)
+                // Z4-5 (vigorous, >= 80% HRR)
+                val meanHr = session.meanHeartRate?.toDouble()
+                if (meanHr != null && meanHr > rhr) {
+                    val hrrPct = (meanHr - rhr) / hrReserve
+                    when {
+                        hrrPct >= 0.80 -> totalZoneHighMinutes28d += durationMin
+                        hrrPct >= 0.40 -> totalZoneLowMinutes28d += durationMin
+                    }
+                }
+            }
+
+            // Average per week over 4 weeks
+            val strengthMinPerWeek = totalStrengthMinutes28d / 4.0
+            val zonesLowMinPerWeek = totalZoneLowMinutes28d / 4.0
+            val zonesHighMinPerWeek = totalZoneHighMinutes28d / 4.0
+
+            ExerciseData(
+                vo2MaxMlKgMin = medianVo2,
+                isVo2MaxStale = isVo2Stale,
+                zonesLowMinPerWeek = zonesLowMinPerWeek,
+                zonesHighMinPerWeek = zonesHighMinPerWeek,
+                strengthMinPerWeek = strengthMinPerWeek,
+                hrMaxBpm = effectiveHrMax,
+                outdoorRunsCount = runSessions.size
+            )
         } catch (e: Exception) {
-            cont.resume(ExerciseData(null, null, null, null))
+            ExerciseData()
         }
     }
 }

@@ -1,73 +1,178 @@
 package com.watchage.data.health.readers
 
-import com.samsung.android.sdk.healthdata.HealthConstants
-import com.samsung.android.sdk.healthdata.HealthDataResolver
-import com.samsung.android.sdk.healthdata.HealthDataStore
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
-import java.util.concurrent.TimeUnit
+import com.samsung.android.sdk.health.data.HealthDataStore
+import com.samsung.android.sdk.health.data.data.HealthDataPoint
+import com.samsung.android.sdk.health.data.device.DeviceGroup
+import com.samsung.android.sdk.health.data.request.DataType
+import com.samsung.android.sdk.health.data.request.DataTypes
+import com.samsung.android.sdk.health.data.request.InstantTimeFilter
+import com.samsung.android.sdk.health.data.request.Ordering
+import com.samsung.android.sdk.health.data.request.ReadSourceFilter
+import com.samsung.android.sdk.health.data.response.DataResponse
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlin.math.max
 
 data class HeartRateData(
-    /** Resting HR (bpm) — median of overnight readings. */
-    val restingHrBpm: Double?,
-    /** HR zones 1–3 moderate aerobic minutes (40–70 % HRR), last 7 days. */
-    val zonesLowMinPerWeek: Double?,
-    /** HR zones 4–5 vigorous aerobic minutes (> 70 % HRR), last 7 days. */
-    val zonesHighMinPerWeek: Double?
+    val restingHrBpm: Double? = null,
+    val validNightsCount: Int = 0,
+    val has10hCoverageToday: Boolean = false,
+    val zonesLowMinPerWeek: Double? = null,
+    val zonesHighMinPerWeek: Double? = null,
+    val nightSpikesCount: Int = 0,
+    val notableNightEvents: List<String> = emptyList()
 )
 
+internal data class InternalHeartRate(
+    val heartRate: Float,
+    val startTime: Instant,
+    val endTime: Instant
+)
+
+/**
+ * Reads heart rate series from Samsung Health Data SDK v1.1.0, filtered to WATCH,
+ * computes rolling 5-min sleeping RHR, coverage, and detects night spikes.
+ */
 class HeartRateReader(private val store: HealthDataStore) {
 
-    suspend fun read(): HeartRateData = suspendCancellableCoroutine { cont ->
-        val resolver = HealthDataResolver(store, null)
-        val endMs = System.currentTimeMillis()
-        val startMs = endMs - TimeUnit.DAYS.toMillis(7)
+    suspend fun read(
+        sleepSessions: List<Pair<Instant, Instant>> = emptyList(),
+        windowDays: Int = 14,
+        chronologicalAge: Double = 40.0
+    ): HeartRateData {
+        return try {
+            val now = Instant.now()
+            val startInstant = now.minus(windowDays.toLong(), ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS)
+            val todayStart = now.truncatedTo(ChronoUnit.DAYS)
 
-        val request = HealthDataResolver.ReadRequest.Builder()
-            .setDataType(HealthConstants.HeartRate.HEALTH_DATA_TYPE)
-            .setLocalTimeRange(
-                HealthConstants.HeartRate.START_TIME,
-                HealthConstants.HeartRate.TIME_OFFSET,
-                startMs,
-                endMs
-            )
-            .build()
+            val request = DataTypes.HEART_RATE.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(startInstant, now))
+                .setSourceFilter(ReadSourceFilter.fromDeviceType(DeviceGroup.WATCH))
+                .setOrdering(Ordering.DESC)
+                .build()
 
-        try {
-            resolver.read(request).setResultListener { result ->
-                result.use { r ->
-                    val rates = mutableListOf<Double>()
-                    val it = r.iterator()
-                    while (it.hasNext()) {
-                        val row = it.next()
-                        val hr = runCatching { row.getDouble(HealthConstants.HeartRate.HEART_RATE) }.getOrNull()
-                        if (hr != null && hr > 0) rates.add(hr)
-                    }
+            val response: DataResponse<HealthDataPoint> = store.readData(request)
+            val allSamples = mutableListOf<InternalHeartRate>()
 
-                    if (rates.isEmpty()) {
-                        cont.resume(HeartRateData(null, null, null))
-                        return@setResultListener
-                    }
-
-                    // Resting HR: 10th percentile of daily readings (approximates overnight nadir)
-                    val sorted = rates.sorted()
-                    val p10index = (sorted.size * 0.1).toInt().coerceAtLeast(0)
-                    val restingHr = sorted[p10index]
-
-                    // Zone boundaries using estimated HRmax = 220 − 40 (assumed age 40, no user age here)
-                    // Actual zone calculation is done in MetricFunctions using exercise data.
-                    // Here we return a simple resting HR estimate.
-                    cont.resume(
-                        HeartRateData(
-                            restingHrBpm = restingHr,
-                            zonesLowMinPerWeek = null,  // computed in ExerciseReader
-                            zonesHighMinPerWeek = null  // computed in ExerciseReader
+            for (point in response.dataList) {
+                val series = runCatching { point.getValue(DataType.HeartRateType.SERIES_DATA) }.getOrNull()
+                if (!series.isNullOrEmpty()) {
+                    for (item in series) {
+                        val sStart = item.startTime ?: continue
+                        val sEnd = item.endTime ?: sStart
+                        allSamples.add(
+                            InternalHeartRate(
+                                heartRate = item.heartRate,
+                                startTime = sStart,
+                                endTime = sEnd
+                            )
                         )
-                    )
+                    }
+                } else {
+                    val hr = runCatching { point.getValue(DataType.HeartRateType.HEART_RATE) }.getOrNull()
+                    val pStart = point.startTime
+                    val pEnd = point.endTime ?: pStart
+                    if (hr != null && hr > 0f && pStart != null) {
+                        allSamples.add(
+                            InternalHeartRate(
+                                heartRate = hr,
+                                startTime = pStart,
+                                endTime = pEnd
+                            )
+                        )
+                    }
                 }
             }
+
+            if (allSamples.isEmpty()) {
+                return HeartRateData()
+            }
+
+            // 1. Daily coverage for today (SPEC Sec 4: >= 10 h coverage required)
+            val todaySamples = allSamples.filter { it.startTime >= todayStart }
+            val todayCoverageMillis = todaySamples.sumOf {
+                max(0L, Duration.between(it.startTime, it.endTime).toMillis())
+            }
+            val has10hCoverageToday = todayCoverageMillis >= 10L * 3600L * 1000L
+
+            // 2. Sleeping RHR: for each night, lowest rolling 5-min mean HR inside sleep session (SPEC Sec 2.2)
+            val nightRhrs = mutableListOf<Double>()
+            val spikes = mutableListOf<String>()
+
+            for ((sleepStart, sleepEnd) in sleepSessions) {
+                val sleepHrSamples = allSamples.filter { it.startTime >= sleepStart && it.endTime <= sleepEnd }
+                    .sortedBy { it.startTime }
+
+                if (sleepHrSamples.size >= 5) {
+                    val lowest5MinMean = computeLowestRolling5MinHr(sleepHrSamples, sleepStart, sleepEnd)
+                    if (lowest5MinMean != null && lowest5MinMean in 28.0..120.0) {
+                        nightRhrs.add(lowest5MinMean)
+
+                        // Check for sleep HR spikes (> 85 bpm or > lowest5MinMean + 25)
+                        val spikeSamples = sleepHrSamples.filter { it.heartRate > max(85f, (lowest5MinMean + 25.0).toFloat()) }
+                        if (spikeSamples.size >= 3) {
+                            spikes.add("Night HR spike detected during sleep ($sleepStart)")
+                        }
+                    }
+                }
+            }
+
+            // Fallback: estimate from lowest nighttime samples (01:00 to 05:00)
+            if (nightRhrs.isEmpty()) {
+                val nightSamples = allSamples.filter { sample ->
+                    val hour = sample.startTime.atZone(ZoneId.systemDefault()).hour
+                    hour in 1..5 && sample.heartRate in 28f..120f
+                }
+                if (nightSamples.isNotEmpty()) {
+                    val sortedHrs = nightSamples.map { it.heartRate.toDouble() }.sorted()
+                    val p10 = sortedHrs[(sortedHrs.size * 0.10).toInt()]
+                    nightRhrs.add(p10)
+                }
+            }
+
+            val medianRhr = if (nightRhrs.isNotEmpty()) {
+                val sorted = nightRhrs.sorted()
+                val mid = sorted.size / 2
+                if (sorted.size % 2 == 0) (sorted[mid - 1] + sorted[mid]) / 2.0 else sorted[mid]
+            } else null
+
+            HeartRateData(
+                restingHrBpm = medianRhr,
+                validNightsCount = nightRhrs.size,
+                has10hCoverageToday = has10hCoverageToday,
+                zonesLowMinPerWeek = null,
+                zonesHighMinPerWeek = null,
+                nightSpikesCount = spikes.size,
+                notableNightEvents = spikes
+            )
         } catch (e: Exception) {
-            cont.resume(HeartRateData(null, null, null))
+            HeartRateData()
         }
+    }
+
+    private fun computeLowestRolling5MinHr(
+        samples: List<InternalHeartRate>,
+        start: Instant,
+        end: Instant
+    ): Double? {
+        val windowSeconds = 300L
+        val stepSeconds = 60L
+        var minMean: Double? = null
+        var windowStart = start
+
+        while (windowStart.plusSeconds(windowSeconds) <= end) {
+            val windowEnd = windowStart.plusSeconds(windowSeconds)
+            val inWindow = samples.filter { it.startTime >= windowStart && it.startTime < windowEnd }
+            if (inWindow.isNotEmpty()) {
+                val mean = inWindow.map { it.heartRate.toDouble() }.average()
+                if (minMean == null || mean < minMean) {
+                    minMean = mean
+                }
+            }
+            windowStart = windowStart.plusSeconds(stepSeconds)
+        }
+        return minMean
     }
 }

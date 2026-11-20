@@ -1,82 +1,177 @@
 package com.watchage.data.health.readers
 
-import com.samsung.android.sdk.healthdata.HealthConstants
-import com.samsung.android.sdk.healthdata.HealthDataResolver
-import com.samsung.android.sdk.healthdata.HealthDataStore
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
-import java.util.concurrent.TimeUnit
-import kotlin.math.abs
+import com.samsung.android.sdk.health.data.HealthDataStore
+import com.samsung.android.sdk.health.data.data.HealthDataPoint
+import com.samsung.android.sdk.health.data.request.DataType
+import com.samsung.android.sdk.health.data.request.DataTypes
+import com.samsung.android.sdk.health.data.request.InstantTimeFilter
+import com.samsung.android.sdk.health.data.request.Ordering
+import com.samsung.android.sdk.health.data.response.DataResponse
+import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import kotlin.math.max
+import kotlin.math.min
 
 data class SleepData(
-    /** Average sleep duration in hours over the queried window. */
-    val avgDurationHours: Double?,
-    /** Sleep Regularity Index [0–100] over the queried window. */
-    val sleepRegularityIndex: Double?
+    val avgDurationHours: Double? = null,
+    val sleepRegularityIndex: Double? = null,
+    val validNightsCount: Int = 0
 )
 
+internal data class InternalSleepStage(
+    val startTime: Instant,
+    val endTime: Instant,
+    val isAwake: Boolean
+)
+
+internal data class InternalSleepSession(
+    val startTime: Instant,
+    val endTime: Instant,
+    val durationMillis: Long,
+    val stages: List<InternalSleepStage>
+)
+
+/**
+ * Reads sleep data and computes sleep duration (excluding AWAKE stages) and
+ * Sleep Regularity Index (SRI) using Samsung Health Data SDK v1.1.0.
+ */
 class SleepReader(private val store: HealthDataStore) {
 
-    /**
-     * Reads sleep sessions in the last [windowDays] days and computes:
-     *   • average nightly duration
-     *   • Sleep Regularity Index (SRI) = 100 × (1 − mean(|Δbedtime|/720))
-     *     where Δbedtime is the difference in minutes between consecutive nights,
-     *     capped at 720 min (12 h). [Phillips et al. 2017]
-     */
-    suspend fun read(windowDays: Int = 21): SleepData = suspendCancellableCoroutine { cont ->
-        val resolver = HealthDataResolver(store, null)
-        val endMs = System.currentTimeMillis()
-        val startMs = endMs - TimeUnit.DAYS.toMillis(windowDays.toLong())
+    suspend fun read(windowDays: Int = 14): SleepData {
+        return try {
+            val now = Instant.now()
+            val startInstant = now.minus(windowDays.toLong(), ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS)
+            val request = DataTypes.SLEEP.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(startInstant, now))
+                .setOrdering(Ordering.DESC)
+                .build()
 
-        val request = HealthDataResolver.ReadRequest.Builder()
-            .setDataType(HealthConstants.Sleep.HEALTH_DATA_TYPE)
-            .setLocalTimeRange(
-                HealthConstants.Sleep.START_TIME,
-                HealthConstants.Sleep.TIME_OFFSET,
-                startMs,
-                endMs
-            )
-            .build()
+            val response: DataResponse<HealthDataPoint> = store.readData(request)
+            val internalSessions = mutableListOf<InternalSleepSession>()
 
-        try {
-            resolver.read(request).setResultListener { result ->
-                result.use { r ->
-                    val sessions = mutableListOf<Pair<Long, Long>>() // startMs, endMs
-                    val it = r.iterator()
-                    while (it.hasNext()) {
-                        val row = it.next()
-                        val start = runCatching { row.getLong(HealthConstants.Sleep.START_TIME) }.getOrNull() ?: continue
-                        val end = runCatching { row.getLong(HealthConstants.Sleep.END_TIME) }.getOrNull() ?: continue
-                        if (end > start) sessions.add(start to end)
+            for (point in response.dataList) {
+                val sessions = runCatching { point.getValue(DataType.SleepType.SESSIONS) }.getOrNull()
+                if (!sessions.isNullOrEmpty()) {
+                    for (session in sessions) {
+                        val sStart = session.startTime ?: continue
+                        val sEnd = session.endTime ?: sStart
+                        val sessionStages = session.stages
+                        val internalStages = if (!sessionStages.isNullOrEmpty()) {
+                            sessionStages.mapNotNull { stage ->
+                                val stStart = stage.startTime ?: return@mapNotNull null
+                                val stEnd = stage.endTime ?: return@mapNotNull null
+                                InternalSleepStage(
+                                    startTime = stStart,
+                                    endTime = stEnd,
+                                    isAwake = stage.stage == DataType.SleepType.StageType.AWAKE
+                                )
+                            }
+                        } else emptyList()
+
+                        val durationMs = session.duration?.toMillis() ?: Duration.between(sStart, sEnd).toMillis()
+
+                        internalSessions.add(
+                            InternalSleepSession(
+                                startTime = sStart,
+                                endTime = sEnd,
+                                durationMillis = durationMs,
+                                stages = internalStages
+                            )
+                        )
                     }
-
-                    if (sessions.isEmpty()) {
-                        cont.resume(SleepData(null, null))
-                        return@setResultListener
-                    }
-
-                    val durations = sessions.map { (s, e) -> (e - s) / 3_600_000.0 }
-                    val avgDuration = durations.average()
-
-                    // SRI: compare consecutive bedtimes
-                    val bedtimes = sessions.sortedBy { it.first }.map { it.first }
-                    val sri = if (bedtimes.size < 2) {
-                        100.0 // single night — perfectly consistent by definition
-                    } else {
-                        val deltas = bedtimes.zipWithNext { a, b ->
-                            // Normalise to minutes within a day cycle
-                            val diffMin = abs((b - a) % TimeUnit.DAYS.toMillis(1)) / 60_000.0
-                            minOf(diffMin, 720.0) // cap at 12 h
-                        }
-                        100.0 * (1.0 - deltas.average() / 720.0)
-                    }
-
-                    cont.resume(SleepData(avgDuration.takeIf { it > 0 }, sri.coerceIn(0.0, 100.0)))
+                } else {
+                    val sStart = point.startTime ?: continue
+                    val sEnd = point.endTime ?: sStart
+                    val duration = Duration.between(sStart, sEnd).toMillis()
+                    internalSessions.add(
+                        InternalSleepSession(
+                            startTime = sStart,
+                            endTime = sEnd,
+                            durationMillis = duration,
+                            stages = emptyList()
+                        )
+                    )
                 }
             }
+
+            if (internalSessions.isEmpty()) {
+                return SleepData()
+            }
+
+            // Duration calculation: asleep time per night, excluding AWAKE stages.
+            // Data quality rule (SPEC Sec 4): ignore sessions < 3 h for duration.
+            val sessionDurations = internalSessions.mapNotNull { session ->
+                val asleepMillis = if (session.stages.isNotEmpty()) {
+                    session.stages.filter { !it.isAwake }
+                        .sumOf { Duration.between(it.startTime, it.endTime).toMillis() }
+                } else {
+                    session.durationMillis
+                }
+                val hours = asleepMillis / 3600000.0
+                if (hours >= 3.0) hours else null
+            }
+
+            val medianDurationHours = if (sessionDurations.isNotEmpty()) {
+                val sorted = sessionDurations.sorted()
+                val mid = sorted.size / 2
+                if (sorted.size % 2 == 0) (sorted[mid - 1] + sorted[mid]) / 2.0 else sorted[mid]
+            } else null
+
+            // SRI calculation (SPEC Sec 2.6 & 8.1):
+            val sri = computeSri(internalSessions, startInstant, windowDays)
+
+            SleepData(
+                avgDurationHours = medianDurationHours,
+                sleepRegularityIndex = sri,
+                validNightsCount = sessionDurations.size
+            )
         } catch (e: Exception) {
-            cont.resume(SleepData(null, null))
+            SleepData()
         }
+    }
+
+    private fun computeSri(sessions: List<InternalSleepSession>, startInstant: Instant, windowDays: Int): Double? {
+        val totalMinutes = windowDays * 24 * 60
+        val sleepMinutes = BooleanArray(totalMinutes)
+
+        for (session in sessions) {
+            if (session.stages.isNotEmpty()) {
+                for (stage in session.stages) {
+                    if (!stage.isAwake) {
+                        val startMin = ChronoUnit.MINUTES.between(startInstant, stage.startTime).toInt()
+                        val endMin = ChronoUnit.MINUTES.between(startInstant, stage.endTime).toInt()
+                        val clampedStart = max(0, min(totalMinutes, startMin))
+                        val clampedEnd = max(0, min(totalMinutes, endMin))
+                        for (m in clampedStart until clampedEnd) {
+                            sleepMinutes[m] = true
+                        }
+                    }
+                }
+            } else {
+                val startMin = ChronoUnit.MINUTES.between(startInstant, session.startTime).toInt()
+                val endMin = ChronoUnit.MINUTES.between(startInstant, session.endTime).toInt()
+                val clampedStart = max(0, min(totalMinutes, startMin))
+                val clampedEnd = max(0, min(totalMinutes, endMin))
+                for (m in clampedStart until clampedEnd) {
+                    sleepMinutes[m] = true
+                }
+            }
+        }
+
+        val minutesInDay = 24 * 60
+        val totalPairs = totalMinutes - minutesInDay
+        if (totalPairs <= 0) return null
+
+        var matches = 0
+        for (t in 0 until totalPairs) {
+            if (sleepMinutes[t] == sleepMinutes[t + minutesInDay]) {
+                matches++
+            }
+        }
+
+        val p = matches.toDouble() / totalPairs.toDouble()
+        val rawSri = 200.0 * p - 100.0
+        return rawSri.coerceIn(0.0, 100.0)
     }
 }

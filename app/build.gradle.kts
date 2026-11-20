@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
+}
+
+// Read local.properties for secrets that must never be committed
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) load(f.inputStream())
 }
 
 android {
@@ -19,17 +28,21 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
 
-        // Ghost Doctor Lambda endpoint — set via local.properties or CI env var
+        // Ghost Doctor Lambda endpoint — set GHOST_DOCTOR_URL in local.properties
         buildConfigField(
             "String",
             "GHOST_DOCTOR_URL",
-            "\"${project.findProperty("GHOST_DOCTOR_URL") ?: "https://placeholder.execute-api.us-east-1.amazonaws.com/prod/ghost"}\""
+            "\"${localProps.getProperty("GHOST_DOCTOR_URL", "")}\""
         )
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            isDebuggable = true
+        }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -51,19 +64,23 @@ android {
         buildConfig = true
     }
 
-    composeOptions { kotlinCompilerExtensionVersion = "1.5.13" }
-
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
 
 dependencies {
-    // Samsung Health Data SDK (local .aar — Step 5 places it in app/libs)
+    // Samsung Health Data SDK (place samsung-health-data-sdk-1.1.0.aar in app/libs/)
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
 
+    // Core AndroidX
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
+
+    // Gson
+    implementation(libs.gson)
+
+    // Jetpack Compose BOM + UI
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
@@ -77,26 +94,30 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.hilt.navigation.compose)
 
-    // Room
+    // Room 2.6.x
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
 
-    // WorkManager + Hilt integration
+    // WorkManager 2.9.x + Hilt integration
     implementation(libs.workmanager.ktx)
     implementation(libs.hilt.work)
     ksp(libs.hilt.work.compiler)
 
-    // Network
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.converter.gson)
+    // OkHttp 4.12.x
+    implementation(libs.okhttp)
     implementation(libs.okhttp.logging)
-    implementation(libs.gson)
+
+    // Kotlin Coroutines 1.8.x
+    implementation(libs.kotlinx.coroutines.android)
 
     // DataStore (Demo Mode preference)
     implementation(libs.datastore.preferences)
 
-    // Debug
+    // AppCompat for theme
+    implementation("androidx.appcompat:appcompat:1.7.0")
+
+    // Debug tooling
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     // Unit tests

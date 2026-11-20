@@ -1,28 +1,33 @@
 package com.watchage
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.lifecycle.lifecycleScope
 import com.watchage.data.health.PermissionManager
 import com.watchage.ui.theme.AmberAccent
 import com.watchage.ui.theme.HauntedBlack
+import com.watchage.ui.theme.HauntedDarkGray
 import com.watchage.ui.theme.WatchAgeTheme
 import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
-import androidx.datastore.preferences.preferencesDataStore
-import android.content.Context
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import javax.inject.Inject
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 val DEMO_MODE_KEY = booleanPreferencesKey("demo_mode")
@@ -32,14 +37,13 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var permissionManager: PermissionManager
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Connect to Samsung Health (permissions are requested inside NavGraph when needed)
-        permissionManager.connect(
-            onConnected = { /* readers now available */ },
-            onFailed = { /* show explanation screen if needed */ }
-        )
+        lifecycleScope.launch {
+            permissionManager.checkPermissions()
+        }
 
         setContent {
             WatchAgeTheme {
@@ -47,20 +51,32 @@ class MainActivity : ComponentActivity() {
                 val isDemoMode by dataStore.data
                     .map { it[DEMO_MODE_KEY] ?: false }
                     .collectAsState(initial = false)
+                val permissionState by permissionManager.state.collectAsState()
 
-                // Top-level scaffold with Demo Mode toggle in top bar
                 Scaffold(
                     containerColor = HauntedBlack,
                     topBar = {
-                        SmallTopAppBar(
+                        TopAppBar(
                             title = {
                                 if (isDemoMode) {
-                                    Text("DEMO MODE", color = AmberAccent)
+                                    Text("DEMO MODE", color = AmberAccent, style = MaterialTheme.typography.titleMedium)
+                                } else {
+                                    Text("Watch Age", color = AmberAccent, style = MaterialTheme.typography.titleMedium)
                                 }
                             },
                             actions = {
-                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                    Text("Demo", color = if (isDemoMode) AmberAccent else androidx.compose.ui.graphics.Color.Gray)
+                                if (!isDemoMode && permissionState == PermissionManager.State.PERMISSION_REQUIRED) {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            permissionManager.requestPermissions(this@MainActivity)
+                                        }
+                                    }) {
+                                        Text("Grant Access", color = AmberAccent)
+                                    }
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Demo", color = if (isDemoMode) AmberAccent else Color.Gray)
                                     Spacer(Modifier.width(4.dp))
                                     Switch(
                                         checked = isDemoMode,
@@ -75,8 +91,8 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             },
-                            colors = TopAppBarDefaults.smallTopAppBarColors(
-                                containerColor = com.watchage.ui.theme.HauntedDarkGray
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = HauntedDarkGray
                             )
                         )
                     }
@@ -87,10 +103,5 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        permissionManager.disconnect()
     }
 }

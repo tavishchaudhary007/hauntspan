@@ -1,200 +1,90 @@
-# Watch Age — Phase Checklist
+# Watch Age — Task Checklist
 
-> Track implementation progress. Check off each item when it is merged and all its gates pass.
-> **Gate rule**: a phase's gate item must be ✅ before the next phase begins.
-
----
-
-## Phase 1 · Data Layer + Probe Screen
-
-### Setup
-- [ ] `app/libs/samsung-health-data-sdk-1.1.0.aar` present (placed manually — not in VCS)
-- [ ] `app/build.gradle.kts` declares `.aar` as `fileTree` dependency
-- [ ] `AndroidManifest.xml` declares required Samsung Health permissions
-
-### Permission Flow
-- [ ] `PermissionManager.kt` created
-- [ ] All required data types requested: user profile, steps, sleep, heart rate, exercise, body composition
-- [ ] Denial handled gracefully (explanation shown, no crash)
-
-### Readers
-- [ ] `UserProfileReader.kt` — reads age, sex, height, weight
-- [ ] `StepsReader.kt` — reads daily step count
-- [ ] `SleepReader.kt` — reads sleep session start/end times and duration
-- [ ] `HeartRateReader.kt` — reads resting HR and HR samples
-- [ ] `ExerciseReader.kt` — reads exercise sessions with HR zone minutes and VO2max
-- [ ] `BodyCompositionReader.kt` — reads lean body mass / body fat
-
-### Database
-- [ ] `HealthSnapshot.kt` entity created (all nine metric fields + date)
-- [ ] `HealthSnapshotDao.kt` DAO created (upsert, query last N days)
-- [ ] `AppDatabase.kt` Room database created
-
-### Sync
-- [ ] `HealthSyncWorker.kt` created (WorkManager, daily schedule)
-- [ ] Worker calls all readers → maps to `HealthSnapshot` → upserts via DAO
-
-### Probe Screen
-- [ ] `ProbeScreen.kt` composable created
-- [ ] Shows raw values from all readers in a scrollable list
-- [ ] Export JSON button writes snapshot and triggers share intent
-- [ ] `ProbeViewModel.kt` created
-
-### Navigation
-- [ ] `MainActivity.kt` created (`@AndroidEntryPoint`)
-- [ ] `NavGraph.kt` created with Probe as sole destination (Phase 1)
-- [ ] App launches, requests permissions, navigates to Probe screen
-
-### 🚦 Phase 1 Gate
-- [ ] All readers return data on a real device with paired Galaxy Watch
-- [ ] Probe screen displays values and export works
-- [ ] No crash on permission denial
+Six phases, executed in order. A phase must pass its own tests before the next begins.
 
 ---
 
-## Phase 2 · Metrics Engine
+## Phase 1 — Data Layer + Probe Screen
 
-### Evidence
-- [ ] `Evidence.kt` created with all numeric constants
-- [ ] Every constant has a KDoc citation or `"design choice"` label
-- [ ] Constants cover: sleep target, SRI weights, steps referent, HR zone targets, strength target, VO2max Jurca coefficients, resting HR target, lean mass referent, metric weights
-
-### Metric Functions
-- [ ] `MetricFunctions.kt` created
-- [ ] `sleepDurationYears(hoursSlept: Double): Double`
-- [ ] `sleepConsistencyYears(sri: Double): Double` — SRI = 100 → 0 delta
-- [ ] `stepsYears(avgDailySteps: Double): Double`
-- [ ] `hrZone1to3Years(weeklyMinutes: Double): Double`
-- [ ] `hrZone4to5Years(weeklyMinutes: Double, hrMax: Int): Double` — HRmax rule applied
-- [ ] `strengthYears(weeklyMinutes: Double): Double`
-- [ ] `vo2maxYears(vo2max: Double?): Double` — Jurca fallback if null
-- [ ] `restingHrYears(restingHr: Double): Double`
-- [ ] `leanMassYears(leanMassKg: Double?): Double` — missing-metric rule if null
-- [ ] Zero Android imports in this file
-
-### Unit Tests
-- [ ] `MetricFunctionsTest.kt` created
-- [ ] SRI = 100 → delta = 0
-- [ ] SRI = 0 → delta = max positive
-- [ ] Steps at referent (10 000/day) → delta ≈ 0
-- [ ] VO2max absent → Jurca estimate, no crash
-- [ ] Lean mass absent → missing-metric rule, no crash
-- [ ] HR zones 4–5 > 300 min/week → result clamped, no overflow
-- [ ] Resting HR = 60 → delta ≈ 0
-
-### 🚦 Phase 2 Gate
-- [ ] `.\gradlew testDebugUnitTest` — all MetricFunctionsTest cases green
-- [ ] Zero magic numbers in `MetricFunctions.kt` (grep confirms)
+| # | Task | Status |
+|---|------|--------|
+| 1.1 | Scaffold Gradle project (settings, root build, app build) | ✅ |
+| 1.2 | Create AndroidManifest.xml with INTERNET + Samsung Health permissions | ✅ |
+| 1.3 | Create WatchAgeApp (@HiltAndroidApp) and MainActivity | ✅ |
+| 1.4 | Add Samsung Health SDK .aar to app/libs and wire dependency | ✅ |
+| 1.5 | Implement PermissionManager for all six Samsung Health data types | ✅ |
+| 1.6 | Implement data readers: UserProfile, Steps, Sleep, HeartRate, Exercise, BodyComposition | ✅ |
+| 1.7 | Create Room entity (HealthSnapshot), DAO, and AppDatabase | ✅ |
+| 1.8 | Create HealthSyncWorker (WorkManager) to fetch and persist snapshots | ✅ |
+| 1.9 | Create HealthRepository interface, RealHealthRepository, DemoHealthRepository | ✅ |
+| 1.10 | Wire Hilt AppModule (database, DAO, repository bindings) | ✅ |
+| 1.11 | Create Evidence.kt with all numeric constants (cited) | ✅ |
+| 1.12 | Build ProbeScreen + ProbeViewModel (raw data display, JSON export) | ✅ |
+| 1.13 | Create NavGraph.kt with Probe as sole destination | ✅ |
+| 1.14 | Bundle 21-day synthetic demo_data.json asset | ✅ |
+| 1.15 | Verify Phase 1: app installs, permissions granted, Probe screen shows data | ⬜ |
 
 ---
 
-## Phase 3 · Age Model
+## Phase 2 — Metrics Engine
 
-### Age Model
-- [ ] `AgeResult` data class created (weeklyAge, rangeLow, rangeHigh, paceOfAging, perMetricYears, notableEvents)
-- [ ] `Insufficient` sealed result returned when < 21 days available
-- [ ] `AgeModel.kt` created — accepts `List<HealthSnapshot>`, returns `AgeResult`
-- [ ] `years = 10 × ln(metric_ratio)` formula implemented
-- [ ] Cluster overlap rule applied
-- [ ] ±10-year clamp applied
-- [ ] Monte Carlo simulation produces ordered range (rangeLow ≤ rangeHigh)
-
-### Unit Tests
-- [ ] `AgeModelTest.kt` created
-- [ ] Clamp at +10 years
-- [ ] Clamp at −10 years
-- [ ] `Insufficient` with < 21 days input
-- [ ] Monte Carlo range is ordered (low ≤ high)
-
-### 🚦 Phase 3 Gate
-- [ ] `.\gradlew testDebugUnitTest` — all AgeModelTest cases green
+| # | Task | Status |
+|---|------|--------|
+| 2.1 | Implement nine pure metric functions in MetricFunctions.kt | ⬜ |
+| 2.2 | Implement Jurca VO2max fallback and HRmax rule | ⬜ |
+| 2.3 | Implement missing-metric rule (clamp, skip, or penalise) | ⬜ |
+| 2.4 | Write MetricFunctionsTest.kt (all nine functions, synthetic inputs) | ⬜ |
+| 2.5 | Verify Phase 2: all unit tests pass | ⬜ |
 
 ---
 
-## Phase 4 · Ghost Doctor Backend
+## Phase 3 — Age Model
 
-### Lambda
-- [ ] `lambda/ghost_doctor/index.py` (or `index.js`) created
-- [ ] Accepts POST `{ age, range, pace, perMetricYears, notableEvents }`
-- [ ] Calls `gemini-2.0-flash` (fallback: `gemini-1.5-flash`)
-- [ ] Returns `{ message: string }` ≤ 300 words, creepy ghost-doctor tone
-- [ ] Gemini API key read from Lambda env var `GEMINI_API_KEY` only
-
-### Deployment
-- [ ] `lambda/ghost_doctor/template.yaml` (SAM) created
-- [ ] IAM role defined (least privilege — Gemini API call only, no VPC)
-- [ ] API Gateway HTTP endpoint defined
-- [ ] Endpoint URL recorded in `local.properties` as `GHOST_DOCTOR_URL`
-
-### App Network Client
-- [ ] `GhostDoctorClient.kt` created (OkHttp)
-- [ ] Endpoint URL read from `BuildConfig.GHOST_DOCTOR_URL`
-- [ ] Sends summary JSON, returns `String` (the message)
-- [ ] No `GEMINI_API_KEY` anywhere in `app/` tree
-
-### Demo & Fallback
-- [ ] `demo_data.json` created in `app/src/main/assets/` (21 days, all nine metrics)
-- [ ] `DemoHealthRepository.kt` loads and parses `demo_data.json`
-- [ ] `HealthRepository` interface and `RealHealthRepository` created
-- [ ] Demo Mode toggle wired to DataStore preference
-
-### 🚦 Phase 4 Gate
-- [ ] Lambda deployed and returns a valid message for a test payload
-- [ ] `GhostDoctorClient` returns message in app (Demo Mode or real data)
-- [ ] No API key in app source (grep confirms)
+| # | Task | Status |
+|---|------|--------|
+| 3.1 | Implement AgeModel.kt: AgeResult + weighted sum + ±10-year clamp | ⬜ |
+| 3.2 | Implement Monte Carlo uncertainty range (p10 / p90) | ⬜ |
+| 3.3 | Implement 21-day data gate (return Insufficient when < 21 days) | ⬜ |
+| 3.4 | Write AgeModelTest.kt (clamp, insufficient, range ordering, pace) | ⬜ |
+| 3.5 | Verify Phase 3: all unit tests pass | ⬜ |
 
 ---
 
-## Phase 5 · Haunted House UI
+## Phase 4 — Ghost Doctor (Lambda + Network)
 
-### Theme
-- [ ] `Color.kt` created — deep blacks, muted greens, amber accents
-- [ ] `Theme.kt` created — dark `MaterialTheme` applied to entire app
-
-### Screens
-- [ ] `HouseScreen.kt` — weeklyAge, range, paceOfAging, nine room tiles, Ghost Doctor dialog
-- [ ] `HouseViewModel.kt` — collects from `HealthRepository`, triggers Ghost Doctor weekly
-- [ ] `BreakdownScreen.kt` — bar chart of nine metric deltas
-- [ ] `BreakdownViewModel.kt`
-- [ ] `TrendsScreen.kt` — line chart of weeklyAge and paceOfAging (up to 90 days)
-- [ ] `TrendsViewModel.kt`
-- [ ] `AboutScreen.kt` — explains metrics, formula, clamp, gate, Monte Carlo
-- [ ] Bottom navigation bar (House → Breakdown → Trends → About)
-- [ ] Demo Mode toggle visible in top bar or Settings
-
-### Full Navigation
-- [ ] `NavGraph.kt` updated with all five destinations (Probe + four main screens)
-- [ ] Bottom nav wired and functional
-
-### 🚦 Phase 5 Gate
-- [ ] All four main screens render without crash
-- [ ] Bottom navigation works
-- [ ] Ghost Doctor dialog appears on House screen (Demo Mode)
-- [ ] Dark theme applied throughout
+| # | Task | Status |
+|---|------|--------|
+| 4.1 | Create Lambda handler (index.py, Python 3.12): read GEMINI_API_KEY from env, call gemini-2.0-flash (fallback: gemini-1.5-flash), return ghost-doctor narration | ⬜ |
+| 4.2 | Create SAM template (template.yaml) for Lambda + HTTP endpoint | ⬜ |
+| 4.3 | Implement GhostDoctorClient.kt (OkHttp POST to BuildConfig.GHOST_DOCTOR_URL) | ⬜ |
+| 4.4 | Store Lambda URL in local.properties; expose via BuildConfig | ⬜ |
+| 4.5 | Verify Phase 4: Ghost Doctor returns a response within 5 seconds | ⬜ |
 
 ---
 
-## Phase 6 · Polish & Verification
+## Phase 5 — Haunted House UI
 
-### DI
-- [ ] `WatchAgeApp.kt` (`@HiltAndroidApp`) created
-- [ ] `AppModule.kt` (Hilt `@Module`) wires all dependencies
-- [ ] All ViewModels annotated `@HiltViewModel`
+| # | Task | Status |
+|---|------|--------|
+| 5.1 | Create Compose theme (Color.kt, Theme.kt) — dark haunted-house palette | ⬜ |
+| 5.2 | Build HouseScreen + HouseViewModel (animated haunted house, nine rooms) | ⬜ |
+| 5.3 | Build BreakdownScreen + BreakdownViewModel (per-metric bar chart) | ⬜ |
+| 5.4 | Build TrendsScreen + TrendsViewModel (weekly age line chart) | ⬜ |
+| 5.5 | Build AboutScreen (metrics explanation, caveats, not-medical-advice notice) | ⬜ |
+| 5.6 | Update NavGraph.kt with all five destinations and bottom navigation bar | ⬜ |
+| 5.7 | Integrate Ghost Doctor speech-bubble dialog into HouseScreen | ⬜ |
+| 5.8 | Add Demo Mode toggle (switches repository binding at runtime) | ⬜ |
+| 5.9 | Verify Phase 5: haunted house renders at 60 fps, all screens navigate correctly | ⬜ |
 
-### Code Quality
-- [ ] `.\gradlew lint` — zero errors
-- [ ] Grep: zero bare numeric literals in production `.kt` outside `Evidence.kt`
-- [ ] Grep: zero `GEMINI_API_KEY` occurrences in `app/` tree
+---
 
-### Final Build & Tests
-- [ ] `.\gradlew testDebugUnitTest` — all MetricFunctionsTest and AgeModelTest cases green
-- [ ] `.\gradlew assembleDebug` — APK builds clean, no errors
+## Phase 6 — Final Verification
 
-### On-Save Hook
-- [ ] `.kiro/hooks/on-save.json` created and runs `testDebugUnitTest` on `*.kt` save
-
-### 🚦 Phase 6 Gate (ship condition)
-- [ ] All items above checked
-- [ ] APK installs and runs on a real Android device with paired Galaxy Watch
-- [ ] Demo Mode works without Samsung Health data
-- [ ] Ghost Doctor returns response within 5 seconds on real network
+| # | Task | Status |
+|---|------|--------|
+| 6.1 | Run `.\gradlew testDebugUnitTest` — zero failures | ⬜ |
+| 6.2 | Run `.\gradlew lint` — zero errors | ⬜ |
+| 6.3 | Grep production Kotlin for bare numeric literals outside Evidence.kt — zero hits | ⬜ |
+| 6.4 | Confirm GEMINI_API_KEY does not appear anywhere in app/ source | ⬜ |
+| 6.5 | Run `.\gradlew assembleDebug` — APK builds clean | ⬜ |
+| 6.6 | Install APK on real device; complete all three user journeys (first launch, main experience, demo mode) | ⬜ |

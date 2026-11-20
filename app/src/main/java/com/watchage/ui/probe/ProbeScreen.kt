@@ -9,6 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.watchage.data.db.HealthSnapshot
+import com.watchage.ui.theme.AmberAccent
+import com.watchage.ui.theme.HauntedDarkGray
 
 @Composable
 fun ProbeScreen(viewModel: ProbeViewModel = hiltViewModel()) {
@@ -21,17 +23,20 @@ fun ProbeScreen(viewModel: ProbeViewModel = hiltViewModel()) {
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        Text("Raw Health Probe", style = MaterialTheme.typography.headlineMedium)
+        Text("Raw Health Probe", style = MaterialTheme.typography.headlineMedium, color = AmberAccent)
         Spacer(Modifier.height(16.dp))
 
         if (snapshot == null) {
-            Text("No data yet — run a sync first.")
+            Text("No snapshot data recorded yet — trigger a sync or run demo mode.")
         } else {
             snapshot?.let { ProbeTable(it) }
         }
 
         Spacer(Modifier.height(24.dp))
-        Button(onClick = { viewModel.exportJson() }) {
+        Button(
+            onClick = { viewModel.exportJson() },
+            colors = ButtonDefaults.buttonColors(containerColor = AmberAccent)
+        ) {
             Text("Export JSON")
         }
         status?.let {
@@ -54,7 +59,7 @@ private fun ProbeTable(s: HealthSnapshot) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(value, style = MaterialTheme.typography.bodyMedium)
         }
-        Divider()
+        HorizontalDivider()
     }
 
     Row("Date", s.date)

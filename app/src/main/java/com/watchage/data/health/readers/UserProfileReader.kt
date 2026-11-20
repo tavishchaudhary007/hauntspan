@@ -1,60 +1,63 @@
 package com.watchage.data.health.readers
 
-import com.samsung.android.sdk.healthdata.HealthConstants
-import com.samsung.android.sdk.healthdata.HealthDataResolver
-import com.samsung.android.sdk.healthdata.HealthDataStore
+import com.samsung.android.sdk.health.data.HealthDataStore
+import com.samsung.android.sdk.health.data.request.DataType
+import com.samsung.android.sdk.health.data.request.DataTypes
 import java.time.LocalDate
 import java.time.Period
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
 
 data class UserProfileData(
-    val chronologicalAgeYears: Double?,
-    val heightCm: Double?,
-    val weightKg: Double?
+    val chronologicalAgeYears: Double? = null,
+    val isMale: Boolean? = null,
+    val heightCm: Float? = null,
+    val weightKg: Float? = null,
+    val dateOfBirth: String? = null
 )
 
+/**
+ * Reads user profile from Samsung Health Data SDK v1.1.0 (read-only).
+ */
 class UserProfileReader(private val store: HealthDataStore) {
 
-    suspend fun read(): UserProfileData = suspendCancellableCoroutine { cont ->
-        val resolver = HealthDataResolver(store, null)
-        val request = HealthDataResolver.ReadRequest.Builder()
-            .setDataType(HealthConstants.UserProfile.HEALTH_DATA_TYPE)
-            .build()
+    suspend fun read(): UserProfileData {
+        return try {
+            val request = DataTypes.USER_PROFILE.readDataRequestBuilder.build()
+            val response = store.readData(request)
+            val point = response.dataList.firstOrNull() ?: return UserProfileData()
 
-        var age: Double? = null
-        var height: Double? = null
-        var weight: Double? = null
+            val dob = runCatching { point.getValue(DataType.UserProfileDataType.DATE_OF_BIRTH) }.getOrNull()
+            val gender = runCatching { point.getValue(DataType.UserProfileDataType.GENDER) }.getOrNull()
+            val height = runCatching { point.getValue(DataType.UserProfileDataType.HEIGHT) }.getOrNull()
+            val weight = runCatching { point.getValue(DataType.UserProfileDataType.WEIGHT) }.getOrNull()
 
-        try {
-            resolver.read(request).setResultListener { result ->
-                result.use { r ->
-                    if (r.count > 0) {
-                        val it = r.iterator()
-                        if (it.hasNext()) {
-                            val row = it.next()
-                            val birthDateStr = runCatching {
-                                row.getString(HealthConstants.UserProfile.DATE_OF_BIRTH)
-                            }.getOrNull()
-                            if (birthDateStr != null) {
-                                age = runCatching {
-                                    val birth = LocalDate.parse(birthDateStr)
-                                    Period.between(birth, LocalDate.now()).years.toDouble()
-                                }.getOrNull()
-                            }
-                            height = runCatching {
-                                row.getDouble(HealthConstants.UserProfile.HEIGHT).takeIf { it > 0 }
-                            }.getOrNull()
-                            weight = runCatching {
-                                row.getDouble(HealthConstants.UserProfile.WEIGHT).takeIf { it > 0 }
-                            }.getOrNull()
-                        }
-                    }
-                }
-                cont.resume(UserProfileData(age, height, weight))
+            val isMale = when (gender) {
+                DataType.UserProfileDataType.Gender.GENDER_MALE -> true
+                DataType.UserProfileDataType.Gender.GENDER_FEMALE -> false
+                else -> null
             }
+
+            val ageYears = dob?.let { parseAgeFromDob(it) }
+
+            UserProfileData(
+                chronologicalAgeYears = ageYears,
+                isMale = isMale,
+                heightCm = height,
+                weightKg = weight,
+                dateOfBirth = dob
+            )
         } catch (e: Exception) {
-            cont.resume(UserProfileData(null, null, null))
+            UserProfileData()
+        }
+    }
+
+    private fun parseAgeFromDob(dob: String): Double? {
+        return try {
+            val cleanDob = dob.trim()
+            val birthDate = LocalDate.parse(cleanDob.take(10))
+            val period = Period.between(birthDate, LocalDate.now())
+            period.years + (period.months / 12.0) + (period.days / 365.25)
+        } catch (e: Exception) {
+            null
         }
     }
 }

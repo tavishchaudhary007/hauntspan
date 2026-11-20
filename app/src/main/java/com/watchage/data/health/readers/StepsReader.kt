@@ -1,47 +1,57 @@
 package com.watchage.data.health.readers
 
-import com.samsung.android.sdk.healthdata.HealthConstants
-import com.samsung.android.sdk.healthdata.HealthDataResolver
-import com.samsung.android.sdk.healthdata.HealthDataStore
-import com.samsung.android.sdk.healthdata.HealthDataUtil
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
-import java.util.concurrent.TimeUnit
+import com.samsung.android.sdk.health.data.HealthDataStore
+import com.samsung.android.sdk.health.data.data.AggregatedData
+import com.samsung.android.sdk.health.data.request.DataType
+import com.samsung.android.sdk.health.data.request.LocalTimeFilter
+import com.samsung.android.sdk.health.data.request.LocalTimeGroup
+import com.samsung.android.sdk.health.data.request.LocalTimeGroupUnit
+import com.samsung.android.sdk.health.data.response.DataResponse
+import java.time.LocalDate
+import java.time.ZoneId
 
+/**
+ * Reads step count data using Samsung Health Data SDK v1.1.0 AggregateRequest.
+ */
 class StepsReader(private val store: HealthDataStore) {
 
-    /** Returns total steps for the given calendar day (epoch-ms start, 24h window). */
-    suspend fun readStepsForDay(dayStartMs: Long): Double? = suspendCancellableCoroutine { cont ->
-        val resolver = HealthDataResolver(store, null)
-        val endMs = dayStartMs + TimeUnit.DAYS.toMillis(1)
-        val request = HealthDataResolver.AggregateRequest.Builder()
-            .setDataType(HealthConstants.StepCount.HEALTH_DATA_TYPE)
-            .setLocalTimeRange(
-                HealthConstants.StepCount.START_TIME,
-                HealthConstants.StepCount.TIME_OFFSET,
-                dayStartMs,
-                endMs
-            )
-            .addFunction(
-                HealthDataResolver.AggregateRequest.AggregateFunction.SUM,
-                HealthConstants.StepCount.COUNT,
-                "total_steps"
-            )
-            .build()
-
-        try {
-            resolver.aggregate(request).setResultListener { result ->
-                result.use { r ->
-                    val total = if (r.count > 0) {
-                        val it = r.iterator()
-                        if (it.hasNext()) runCatching { it.next().getDouble("total_steps") }.getOrNull()
-                        else null
-                    } else null
-                    cont.resume(total)
-                }
-            }
+    /**
+     * Reads total steps for a single calendar day.
+     */
+    suspend fun readStepsForDay(day: LocalDate): Double? {
+        return try {
+            val filter = LocalTimeFilter.of(day.atStartOfDay(), day.plusDays(1).atStartOfDay())
+            val request = DataType.StepsType.TOTAL.requestBuilder
+                .setLocalTimeFilter(filter)
+                .build()
+            val response: DataResponse<AggregatedData<Long>> = store.aggregateData(request)
+            response.dataList.firstOrNull()?.value?.toDouble()
         } catch (e: Exception) {
-            cont.resume(null)
+            null
+        }
+    }
+
+    /**
+     * Reads daily steps for a date range [startDate, endDate] inclusive.
+     */
+    suspend fun readDailyStepsRange(startDate: LocalDate, endDate: LocalDate): Map<LocalDate, Double> {
+        return try {
+            val filter = LocalTimeFilter.of(startDate.atStartOfDay(), endDate.plusDays(1).atStartOfDay())
+            val group = LocalTimeGroup.of(LocalTimeGroupUnit.DAILY, 1)
+            val request = DataType.StepsType.TOTAL.requestBuilder
+                .setLocalTimeFilterWithGroup(filter, group)
+                .build()
+            val response: DataResponse<AggregatedData<Long>> = store.aggregateData(request)
+            val result = mutableMapOf<LocalDate, Double>()
+            for (agg in response.dataList) {
+                val sTime = agg.startTime ?: continue
+                val date = sTime.atZone(ZoneId.systemDefault()).toLocalDate()
+                val steps = agg.value?.toDouble() ?: continue
+                result[date] = steps
+            }
+            result
+        } catch (e: Exception) {
+            emptyMap()
         }
     }
 }

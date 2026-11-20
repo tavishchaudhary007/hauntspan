@@ -16,7 +16,6 @@ import com.watchage.data.health.readers.UserProfileReader
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.time.LocalDate
-import java.time.ZoneId
 
 @HiltWorker
 class HealthSyncWorker @AssistedInject constructor(
@@ -27,18 +26,24 @@ class HealthSyncWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val store = permissionManager.getStore() ?: return Result.retry()
-        if (!permissionManager.checkPermissions()) return Result.retry()
+        val hasPerms = permissionManager.checkPermissions()
+        if (!hasPerms) return Result.retry()
+
+        val store = permissionManager.getStore()
 
         val today = LocalDate.now()
         val profile = UserProfileReader(store).read()
-        val sleep = SleepReader(store).read(windowDays = 1)
-        val hrData = HeartRateReader(store).read()
-        val exercise = ExerciseReader(store).read(profile.chronologicalAgeYears ?: 40.0)
-        val body = BodyCompositionReader(store).read()
-
-        val todayStartMs = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val steps = StepsReader(store).readStepsForDay(todayStartMs)
+        val sleep = SleepReader(store).read(windowDays = 14)
+        val hrData = HeartRateReader(store).read(
+            windowDays = 14,
+            chronologicalAge = profile.chronologicalAgeYears ?: 40.0
+        )
+        val exercise = ExerciseReader(store).read(
+            chronologicalAge = profile.chronologicalAgeYears ?: 40.0,
+            restingHrBpm = hrData.restingHrBpm
+        )
+        val body = BodyCompositionReader(store).read(windowDays = 30)
+        val steps = StepsReader(store).readStepsForDay(today)
 
         val snapshot = HealthSnapshot(
             date = today.toString(),

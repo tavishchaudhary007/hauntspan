@@ -1,108 +1,79 @@
 package com.watchage.data.health
 
+import android.app.Activity
 import android.content.Context
-import com.samsung.android.sdk.healthdata.HealthConnectionErrorResult
-import com.samsung.android.sdk.healthdata.HealthConstants
-import com.samsung.android.sdk.healthdata.HealthDataService
-import com.samsung.android.sdk.healthdata.HealthDataStore
-import com.samsung.android.sdk.healthdata.HealthPermissionManager
-import com.samsung.android.sdk.healthdata.HealthPermissionManager.PermissionKey
+import com.samsung.android.sdk.health.data.HealthDataService
+import com.samsung.android.sdk.health.data.HealthDataStore
+import com.samsung.android.sdk.health.data.permission.AccessType
+import com.samsung.android.sdk.health.data.permission.Permission
+import com.samsung.android.sdk.health.data.request.DataTypes
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Manages Samsung Health data-store connection and permission requests.
- *
- * Usage:
- *   1. Call connect() once — from MainActivity.onCreate.
- *   2. Observe connectionState.
- *   3. Call requestPermissions(activity) after connection is CONNECTED.
+ * Manages Samsung Health Data SDK v1.1.0 permissions and HealthDataStore access.
  */
 @Singleton
 class PermissionManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    enum class ConnectionState { IDLE, CONNECTING, CONNECTED, FAILED }
+    enum class State {
+        IDLE,
+        CHECKING,
+        CONNECTED,
+        PERMISSION_REQUIRED,
+        ERROR
+    }
 
-    private var store: HealthDataStore? = null
-    private var connectionState: ConnectionState = ConnectionState.IDLE
+    private val _state = MutableStateFlow(State.IDLE)
+    val state: StateFlow<State> = _state.asStateFlow()
 
-    private val requiredPermissions: Set<PermissionKey> = setOf(
-        PermissionKey(HealthConstants.StepCount.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ),
-        PermissionKey(HealthConstants.Sleep.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ),
-        PermissionKey(HealthConstants.HeartRate.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ),
-        PermissionKey(HealthConstants.Exercise.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ),
-        PermissionKey(HealthConstants.BodyHeight.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ),
-        PermissionKey(HealthConstants.BodyWeight.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ),
-        PermissionKey(HealthConstants.BodyFatMass.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ),
-        PermissionKey(HealthConstants.UserProfile.HEALTH_DATA_TYPE, HealthPermissionManager.PermissionType.READ)
+    @Volatile
+    private var healthDataStore: HealthDataStore? = null
+
+    val requiredPermissions: Set<Permission> = setOf(
+        Permission.of(DataTypes.USER_PROFILE, AccessType.READ),
+        Permission.of(DataTypes.STEPS, AccessType.READ),
+        Permission.of(DataTypes.SLEEP, AccessType.READ),
+        Permission.of(DataTypes.HEART_RATE, AccessType.READ),
+        Permission.of(DataTypes.EXERCISE, AccessType.READ),
+        Permission.of(DataTypes.BODY_COMPOSITION, AccessType.READ)
     )
 
-    private val connectionListener = object : HealthDataStore.ConnectionListener {
-        override fun onConnected() {
-            connectionState = ConnectionState.CONNECTED
-            onConnectedCallback?.invoke(getStore()!!)
-        }
-
-        override fun onConnectionFailed(error: HealthConnectionErrorResult) {
-            connectionState = ConnectionState.FAILED
-            onFailedCallback?.invoke(error)
-        }
-
-        override fun onDisconnected() {
-            connectionState = ConnectionState.IDLE
+    fun getStore(): HealthDataStore {
+        return healthDataStore ?: synchronized(this) {
+            healthDataStore ?: HealthDataService.getStore(context).also { healthDataStore = it }
         }
     }
 
-    private var onConnectedCallback: ((HealthDataStore) -> Unit)? = null
-    private var onFailedCallback: ((HealthConnectionErrorResult) -> Unit)? = null
-
-    fun connect(
-        onConnected: (HealthDataStore) -> Unit,
-        onFailed: (HealthConnectionErrorResult) -> Unit
-    ) {
-        onConnectedCallback = onConnected
-        onFailedCallback = onFailed
-        connectionState = ConnectionState.CONNECTING
-        val newStore = HealthDataStore(context, connectionListener)
-        store = newStore
-        newStore.connectService()
-    }
-
-    fun getStore(): HealthDataStore? = store
-
-    fun requestPermissions(
-        activity: android.app.Activity,
-        onResult: (granted: Boolean) -> Unit
-    ) {
-        val s = store ?: run { onResult(false); return }
-        val permMgr = HealthPermissionManager(s)
-        try {
-            permMgr.requestPermissions(requiredPermissions, activity)
-                .setResultListener { result ->
-                    val allGranted = result.resultMap.values.all { it }
-                    onResult(allGranted)
-                }
-        } catch (e: Exception) {
-            onResult(false)
-        }
-    }
-
-    fun checkPermissions(): Boolean {
-        val s = store ?: return false
+    suspend fun checkPermissions(): Boolean {
+        _state.value = State.CHECKING
         return try {
-            val permMgr = HealthPermissionManager(s)
-            val result = permMgr.isPermissionAcquired(requiredPermissions)
-            result.values.all { it }
+            val store = getStore()
+            val granted = store.getGrantedPermissions(requiredPermissions)
+            val allGranted = granted.containsAll(requiredPermissions)
+            _state.value = if (allGranted) State.CONNECTED else State.PERMISSION_REQUIRED
+            allGranted
         } catch (e: Exception) {
+            _state.value = State.ERROR
             false
         }
     }
 
-    fun disconnect() {
-        store?.disconnectService()
-        store = null
-        connectionState = ConnectionState.IDLE
+    suspend fun requestPermissions(activity: Activity): Boolean {
+        return try {
+            val store = getStore()
+            val granted = store.requestPermissions(requiredPermissions, activity)
+            val allGranted = granted.containsAll(requiredPermissions)
+            _state.value = if (allGranted) State.CONNECTED else State.PERMISSION_REQUIRED
+            allGranted
+        } catch (e: Exception) {
+            _state.value = State.ERROR
+            false
+        }
     }
 }
