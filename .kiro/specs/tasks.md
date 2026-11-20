@@ -30,11 +30,11 @@ Six phases, executed in order. A phase must pass its own tests before the next b
 
 | # | Task | Status |
 |---|------|--------|
-| 2.1 | Implement nine pure metric functions in MetricFunctions.kt | ⬜ |
-| 2.2 | Implement Jurca VO2max fallback and HRmax rule | ⬜ |
-| 2.3 | Implement missing-metric rule (clamp, skip, or penalise) | ⬜ |
-| 2.4 | Write MetricFunctionsTest.kt (all nine functions, synthetic inputs) | ⬜ |
-| 2.5 | Verify Phase 2: all unit tests pass | ⬜ |
+| 2.1 | Implement nine pure metric functions in MetricFunctions.kt | ✅ |
+| 2.2 | Implement Jurca VO2max fallback and HRmax rule | ✅ |
+| 2.3 | Implement missing-metric rule (clamp, skip, or penalise) | ✅ |
+| 2.4 | Write MetricFunctionsTest.kt (all nine functions, synthetic inputs) | ✅ |
+| 2.5 | Verify Phase 2: all unit tests pass | ✅ |
 
 ---
 
