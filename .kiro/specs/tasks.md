@@ -82,9 +82,9 @@ Six phases, executed in order. A phase must pass its own tests before the next b
 
 | # | Task | Status |
 |---|------|--------|
-| 6.1 | Run `.\gradlew testDebugUnitTest` — zero failures | ⬜ |
-| 6.2 | Run `.\gradlew lint` — zero errors | ⬜ |
-| 6.3 | Grep production Kotlin for bare numeric literals outside Evidence.kt — zero hits | ⬜ |
-| 6.4 | Confirm GEMINI_API_KEY does not appear anywhere in app/ source | ⬜ |
-| 6.5 | Run `.\gradlew assembleDebug` — APK builds clean | ⬜ |
+| 6.1 | Run `.\gradlew testDebugUnitTest` — zero failures | ✅ |
+| 6.2 | Run `.\gradlew lint` — zero errors | ✅ |
+| 6.3 | Grep production Kotlin for bare numeric literals outside Evidence.kt — zero hits | ✅ |
+| 6.4 | Confirm GEMINI_API_KEY does not appear anywhere in app/ source | ✅ |
+| 6.5 | Run `.\gradlew assembleDebug` — APK builds clean | ✅ |
 | 6.6 | Install APK on real device; complete all three user journeys (first launch, main experience, demo mode) | ⬜ |

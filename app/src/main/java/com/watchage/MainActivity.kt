@@ -48,9 +48,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             WatchAgeTheme {
                 val scope = rememberCoroutineScope()
-                val isDemoMode by dataStore.data
-                    .map { it[DEMO_MODE_KEY] ?: false }
-                    .collectAsState(initial = false)
+                val isDemoMode by remember {
+                    dataStore.data.map { it[DEMO_MODE_KEY] ?: false }
+                }.collectAsState(initial = false)
                 val permissionState by permissionManager.state.collectAsState()
 
                 Scaffold(

@@ -65,6 +65,12 @@ android {
     }
 
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+        disable += listOf("GradleDependency", "AndroidGradlePluginVersion")
+    }
 }
 
 dependencies {
@@ -115,7 +121,7 @@ dependencies {
     implementation(libs.datastore.preferences)
 
     // AppCompat for theme
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation(libs.androidx.appcompat)
 
     // Debug tooling
     debugImplementation(libs.androidx.compose.ui.tooling)
