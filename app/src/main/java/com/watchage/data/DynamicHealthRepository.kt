@@ -56,4 +56,7 @@ class DynamicHealthRepository @Inject constructor(
 
     override suspend fun snapshotCount(): Int =
         if (isDemo()) demoRepo.snapshotCount() else realRepo.snapshotCount()
+
+    override suspend fun syncFromHealth(windowDays: Int): Int =
+        if (isDemo()) demoRepo.syncFromHealth(windowDays) else realRepo.syncFromHealth(windowDays)
 }

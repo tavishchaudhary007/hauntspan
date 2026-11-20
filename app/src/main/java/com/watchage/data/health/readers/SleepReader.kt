@@ -9,6 +9,8 @@ import com.samsung.android.sdk.health.data.request.Ordering
 import com.samsung.android.sdk.health.data.response.DataResponse
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -128,6 +130,61 @@ class SleepReader(private val store: HealthDataStore) {
             )
         } catch (e: Exception) {
             SleepData()
+        }
+    }
+
+    /**
+     * Reads daily sleep durations for each date over the last [windowDays].
+     */
+    suspend fun readDailySleepRange(windowDays: Int = 60): Map<LocalDate, Double> {
+        return try {
+            val now = Instant.now()
+            val startInstant = now.minus(windowDays.toLong(), ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS)
+            val request = DataTypes.SLEEP.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(startInstant, now))
+                .setOrdering(Ordering.DESC)
+                .build()
+
+            val response: DataResponse<HealthDataPoint> = store.readData(request)
+            val dailyMap = mutableMapOf<LocalDate, Double>()
+
+            for (point in response.dataList) {
+                val sessions = runCatching { point.getValue(DataType.SleepType.SESSIONS) }.getOrNull()
+                if (!sessions.isNullOrEmpty()) {
+                    for (session in sessions) {
+                        val sStart = session.startTime ?: continue
+                        val sEnd = session.endTime ?: sStart
+                        val date = sStart.atZone(ZoneId.systemDefault()).toLocalDate()
+                        val sessionStages = session.stages
+                        val asleepMillis = if (!sessionStages.isNullOrEmpty()) {
+                            sessionStages.filter { it.stage != DataType.SleepType.StageType.AWAKE }
+                                .sumOf {
+                                    val stStart = it.startTime ?: return@sumOf 0L
+                                    val stEnd = it.endTime ?: return@sumOf 0L
+                                    Duration.between(stStart, stEnd).toMillis()
+                                }
+                        } else {
+                            session.duration?.toMillis() ?: Duration.between(sStart, sEnd).toMillis()
+                        }
+                        val hours = asleepMillis / 3600000.0
+                        if (hours >= 1.0) {
+                            dailyMap[date] = (dailyMap[date] ?: 0.0) + hours
+                        }
+                    }
+                } else {
+                    val sStart = point.startTime ?: continue
+                    val sEnd = point.endTime ?: sStart
+                    val date = sStart.atZone(ZoneId.systemDefault()).toLocalDate()
+                    val duration = Duration.between(sStart, sEnd).toMillis()
+                    val hours = duration / 3600000.0
+                    if (hours >= 1.0) {
+                        dailyMap[date] = (dailyMap[date] ?: 0.0) + hours
+                    }
+                }
+            }
+            dailyMap
+        } catch (e: Exception) {
+            emptyMap()
         }
     }
 

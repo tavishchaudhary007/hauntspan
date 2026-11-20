@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.GsonBuilder
+import com.watchage.data.HealthRepository
 import com.watchage.data.db.HealthSnapshot
 import com.watchage.data.db.HealthSnapshotDao
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -19,6 +21,7 @@ import javax.inject.Inject
 @HiltViewModel
 class ProbeViewModel @Inject constructor(
     private val dao: HealthSnapshotDao,
+    private val repository: HealthRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -26,8 +29,23 @@ class ProbeViewModel @Inject constructor(
         .map { it.firstOrNull() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val exportStatus: kotlinx.coroutines.flow.MutableStateFlow<String?> =
-        kotlinx.coroutines.flow.MutableStateFlow(null)
+    val exportStatus: MutableStateFlow<String?> = MutableStateFlow(null)
+    val isSyncing: MutableStateFlow<Boolean> = MutableStateFlow(false)
+
+    fun syncNow() {
+        viewModelScope.launch {
+            isSyncing.value = true
+            exportStatus.value = "Syncing from Samsung Health..."
+            try {
+                val count = repository.syncFromHealth(60)
+                exportStatus.value = "Synced $count daily snapshots."
+            } catch (e: Exception) {
+                exportStatus.value = "Sync failed: ${e.message}"
+            } finally {
+                isSyncing.value = false
+            }
+        }
+    }
 
     fun exportJson() {
         viewModelScope.launch {

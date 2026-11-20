@@ -16,4 +16,7 @@ interface HealthRepository {
 
     /** Row count (for the 21-day gate). */
     suspend fun snapshotCount(): Int
+
+    /** Sync historical health data from Samsung Health. Returns number of snapshots saved. */
+    suspend fun syncFromHealth(windowDays: Int = 60): Int
 }

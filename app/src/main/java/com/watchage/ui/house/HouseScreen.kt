@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -84,12 +85,29 @@ fun HouseScreen(
                     )
                 }
 
-                IconButton(onClick = onNavigateToProbe) {
-                    Icon(
-                        Icons.Default.BugReport,
-                        contentDescription = "Sensor Probe & JSON Export",
-                        tint = AmberAccent.copy(alpha = 0.8f)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (state.isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(32.dp).padding(4.dp),
+                            color = AmberAccent,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        IconButton(onClick = { viewModel.syncHealthData() }) {
+                            Icon(
+                                Icons.Default.Sync,
+                                contentDescription = "Sync Samsung Health",
+                                tint = AmberAccent.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+                    IconButton(onClick = onNavigateToProbe) {
+                        Icon(
+                            Icons.Default.BugReport,
+                            contentDescription = "Sensor Probe & JSON Export",
+                            tint = AmberAccent.copy(alpha = 0.8f)
+                        )
+                    }
                 }
             }
 
@@ -117,7 +135,11 @@ fun HouseScreen(
                 }
 
                 is AgeResult.Insufficient -> {
-                    InsufficientCard(result)
+                    InsufficientCard(
+                        result = result,
+                        isSyncing = state.isSyncing,
+                        onSyncClick = { viewModel.syncHealthData() }
+                    )
                 }
 
                 is AgeResult.Computed -> {
@@ -199,7 +221,11 @@ fun HouseScreen(
 }
 
 @Composable
-private fun InsufficientCard(result: AgeResult.Insufficient) {
+private fun InsufficientCard(
+    result: AgeResult.Insufficient,
+    isSyncing: Boolean,
+    onSyncClick: () -> Unit
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
         shape = RoundedCornerShape(12.dp),
@@ -227,6 +253,36 @@ private fun InsufficientCard(result: AgeResult.Insufficient) {
                 "Requires at least 21 days of data and 4 distinct metrics before revealing your biological age.",
                 color = MutedWhite,
                 fontSize = 12.sp
+            )
+
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onSyncClick,
+                enabled = !isSyncing,
+                colors = ButtonDefaults.buttonColors(containerColor = AmberAccent),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                if (isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = HauntedBlack,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Reading Samsung Health...", color = HauntedBlack, fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(Icons.Default.Sync, contentDescription = null, tint = HauntedBlack)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sync Samsung Health Now", color = HauntedBlack, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Tip: Toggle Demo Mode in the top bar to preview the full manor experience with bundled data.",
+                color = AmberLight.copy(alpha = 0.8f),
+                fontSize = 11.sp
             )
         }
     }

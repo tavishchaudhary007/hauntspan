@@ -33,11 +33,19 @@ fun ProbeScreen(viewModel: ProbeViewModel = hiltViewModel()) {
         }
 
         Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = { viewModel.exportJson() },
-            colors = ButtonDefaults.buttonColors(containerColor = AmberAccent)
-        ) {
-            Text("Export JSON")
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = { viewModel.syncNow() },
+                colors = ButtonDefaults.buttonColors(containerColor = AmberAccent)
+            ) {
+                Text("Sync Samsung Health")
+            }
+            Button(
+                onClick = { viewModel.exportJson() },
+                colors = ButtonDefaults.buttonColors(containerColor = HauntedDarkGray)
+            ) {
+                Text("Export JSON")
+            }
         }
         status?.let {
             Spacer(Modifier.height(8.dp))

@@ -19,6 +19,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.lifecycleScope
+import com.watchage.data.HealthRepository
 import com.watchage.data.health.PermissionManager
 import com.watchage.ui.theme.AmberAccent
 import com.watchage.ui.theme.HauntedBlack
@@ -36,6 +37,7 @@ val DEMO_MODE_KEY = booleanPreferencesKey("demo_mode")
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var permissionManager: PermissionManager
+    @Inject lateinit var repository: HealthRepository
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,6 +54,15 @@ class MainActivity : ComponentActivity() {
                     dataStore.data.map { it[DEMO_MODE_KEY] ?: false }
                 }.collectAsState(initial = false)
                 val permissionState by permissionManager.state.collectAsState()
+                var isSyncing by remember { mutableStateOf(false) }
+
+                LaunchedEffect(permissionState) {
+                    if (permissionState == PermissionManager.State.CONNECTED && !isDemoMode) {
+                        isSyncing = true
+                        runCatching { repository.syncFromHealth(60) }
+                        isSyncing = false
+                    }
+                }
 
                 Scaffold(
                     containerColor = HauntedBlack,
@@ -72,6 +83,33 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }) {
                                         Text("Grant Access", color = AmberAccent)
+                                    }
+                                }
+
+                                if (!isDemoMode && permissionState == PermissionManager.State.CONNECTED) {
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                isSyncing = true
+                                                runCatching { repository.syncFromHealth(60) }
+                                                isSyncing = false
+                                            }
+                                        },
+                                        enabled = !isSyncing
+                                    ) {
+                                        if (isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                color = AmberAccent,
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Default.Sync,
+                                                contentDescription = "Sync from Samsung Health",
+                                                tint = AmberAccent
+                                            )
+                                        }
                                     }
                                 }
 

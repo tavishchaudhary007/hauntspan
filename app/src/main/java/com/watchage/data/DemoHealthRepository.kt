@@ -32,4 +32,6 @@ class DemoHealthRepository @Inject constructor(
         AgeModel.compute(snapshots.sortedBy { it.date }, chronologicalAge)
 
     override suspend fun snapshotCount(): Int = snapshots.size
+
+    override suspend fun syncFromHealth(windowDays: Int): Int = snapshots.size
 }

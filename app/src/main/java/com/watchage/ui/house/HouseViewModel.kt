@@ -15,6 +15,7 @@ data class HouseUiState(
     val ageResult: AgeResult? = null,
     val ghostDoctorMessage: String? = null,
     val isLoadingGhost: Boolean = false,
+    val isSyncing: Boolean = false,
     val chronologicalAge: Double = 35.0,
     val hasGoodWorkoutToday: Boolean = false,
     val hasElevatedSleepingRhr: Boolean = false
@@ -48,6 +49,23 @@ class HouseViewModel @Inject constructor(
                     hasElevatedSleepingRhr = elevatedRhr
                 )
             }
+        }
+
+        // Auto-sync historical data if current snapshots are below the 21-day gate
+        viewModelScope.launch {
+            if (repository.snapshotCount() < 21) {
+                syncHealthData()
+            }
+        }
+    }
+
+    fun syncHealthData() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSyncing = true)
+            runCatching {
+                repository.syncFromHealth(60)
+            }
+            _uiState.value = _uiState.value.copy(isSyncing = false)
         }
     }
 
