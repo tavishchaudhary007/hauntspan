@@ -30,6 +30,9 @@ def build_prompt(payload: dict) -> str:
     per_metric = payload.get("perMetricYears", {})
     notable = payload.get("notableEvents", [])
 
+    age_str = f"{age:.1f}" if isinstance(age, (int, float)) else str(age)
+    pace_str = f"{pace:.2f}" if isinstance(pace, (int, float)) else str(pace)
+
     metric_lines = "\n".join(
         f"  - {k}: {v:+.1f} years" for k, v in per_metric.items()
     )
@@ -39,7 +42,7 @@ def build_prompt(payload: dict) -> str:
 You MUST NOT diagnose, prescribe, or invent numbers. You MUST reference only the data below.
 Keep the response to {MAX_WORDS} words or fewer.
 
-Patient biological age: {age:.1f} years (range: {range_str}, pace: {pace:.2f}×)
+Patient biological age: {age_str} years (range: {range_str}, pace: {pace_str}×)
 
 Per-metric contributions:
 {metric_lines}

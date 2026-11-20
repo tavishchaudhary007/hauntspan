@@ -33,6 +33,9 @@ class GhostDoctorClient @Inject constructor(
      * Falls back to the offline template when the endpoint is unreachable.
      */
     fun fetchNarration(result: AgeResult.Computed): String? {
+        if (BuildConfig.GHOST_DOCTOR_URL.isBlank()) {
+            return offlineFallback()
+        }
         val payload = GhostDoctorPayload(
             age = result.weeklyAge,
             range = "${result.rangeLow.format(1)}–${result.rangeHigh.format(1)}",
