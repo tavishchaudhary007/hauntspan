@@ -2,6 +2,7 @@ package com.watchage
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,7 +27,7 @@ import com.watchage.ui.trends.TrendsScreen
 sealed class Screen(val route: String, val label: String, val icon: ImageVector) {
     object House : Screen("house", "House", Icons.Default.Home)
     object Breakdown : Screen("breakdown", "Breakdown", Icons.Default.BarChart)
-    object Trends : Screen("trends", "Trends", Icons.Default.TrendingUp)
+    object Trends : Screen("trends", "Trends", Icons.AutoMirrored.Filled.TrendingUp)
     object About : Screen("about", "About", Icons.Default.Info)
 }
 
@@ -76,7 +77,9 @@ fun WatchAgeNavGraph(isDemoMode: Boolean) {
             startDestination = Screen.House.route,
             modifier = Modifier.padding(innerPadding)
         ) {
-            composable(Screen.House.route) { HouseScreen() }
+            composable(Screen.House.route) {
+                HouseScreen(onNavigateToProbe = { navController.navigate("probe") })
+            }
             composable(Screen.Breakdown.route) { BreakdownScreen() }
             composable(Screen.Trends.route) { TrendsScreen() }
             composable(Screen.About.route) { AboutScreen() }

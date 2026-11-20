@@ -27,6 +27,10 @@ interface HealthSnapshotDao {
     @Query("SELECT * FROM health_snapshots ORDER BY date DESC LIMIT 21")
     suspend fun getLast21(): List<HealthSnapshot>
 
+    /** Up to 180 rows (6 months) for full calibration and trend evaluation (SPEC Sec 7.5). */
+    @Query("SELECT * FROM health_snapshots ORDER BY date DESC LIMIT 180")
+    suspend fun getLast180(): List<HealthSnapshot>
+
     /** Row count — for the 21-day gate check. */
     @Query("SELECT COUNT(*) FROM health_snapshots")
     suspend fun count(): Int

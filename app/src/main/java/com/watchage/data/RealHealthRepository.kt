@@ -16,8 +16,9 @@ class RealHealthRepository @Inject constructor(
     override fun observeRecent(n: Int): Flow<List<HealthSnapshot>> = dao.observeRecent(n)
 
     override suspend fun computeAgeResult(chronologicalAge: Double): AgeResult {
-        val snapshots = dao.getLast21()
-        return AgeModel.compute(snapshots, chronologicalAge)
+        val snapshots = dao.getLast180().sortedBy { it.date }
+        val userAge = snapshots.lastOrNull()?.chronologicalAge ?: chronologicalAge
+        return AgeModel.compute(snapshots, userAge)
     }
 
     override suspend fun snapshotCount(): Int = dao.count()

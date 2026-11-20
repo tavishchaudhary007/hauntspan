@@ -20,7 +20,10 @@ class BreakdownViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            _result.value = repository.computeAgeResult(35.0)
+            repository.observeAll().collect { snapshots ->
+                val age = snapshots.lastOrNull()?.chronologicalAge ?: 35.0
+                _result.value = repository.computeAgeResult(age)
+            }
         }
     }
 }

@@ -15,7 +15,9 @@ data class HouseUiState(
     val ageResult: AgeResult? = null,
     val ghostDoctorMessage: String? = null,
     val isLoadingGhost: Boolean = false,
-    val chronologicalAge: Double = 35.0
+    val chronologicalAge: Double = 35.0,
+    val hasGoodWorkoutToday: Boolean = false,
+    val hasElevatedSleepingRhr: Boolean = false
 )
 
 @HiltViewModel
@@ -27,7 +29,27 @@ class HouseViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(HouseUiState())
     val uiState: StateFlow<HouseUiState> = _uiState
 
-    init { loadAge() }
+    init {
+        viewModelScope.launch {
+            repository.observeAll().collect { snapshots ->
+                val age = snapshots.lastOrNull()?.chronologicalAge ?: _uiState.value.chronologicalAge
+                val result = repository.computeAgeResult(age)
+
+                val latest = snapshots.sortedBy { it.date }.lastOrNull()
+                val goodWorkout = (latest?.hrZonesLowMinPerWeek ?: 0.0) >= 100.0 ||
+                    (latest?.hrZonesHighMinPerWeek ?: 0.0) >= 10.0 ||
+                    (latest?.strengthMinPerWeek ?: 0.0) >= 40.0
+                val elevatedRhr = (latest?.restingHrBpm ?: 0.0) > 68.0
+
+                _uiState.value = _uiState.value.copy(
+                    ageResult = result,
+                    chronologicalAge = age,
+                    hasGoodWorkoutToday = goodWorkout,
+                    hasElevatedSleepingRhr = elevatedRhr
+                )
+            }
+        }
+    }
 
     fun loadAge() {
         viewModelScope.launch {

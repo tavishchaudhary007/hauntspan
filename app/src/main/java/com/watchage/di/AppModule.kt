@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.room.Room
 import com.watchage.DEMO_MODE_KEY
 import com.watchage.data.DemoHealthRepository
+import com.watchage.data.DynamicHealthRepository
 import com.watchage.data.HealthRepository
 import com.watchage.data.RealHealthRepository
 import com.watchage.data.db.AppDatabase
@@ -41,19 +42,8 @@ object AppModule {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    /**
-     * Selects the repository at startup based on the DataStore Demo Mode preference.
-     * Note: runBlocking here is acceptable for a one-time DI init; kept minimal.
-     */
     @Provides @Singleton
     fun provideHealthRepository(
-        @ApplicationContext context: Context,
-        realRepo: RealHealthRepository,
-        demoRepo: DemoHealthRepository
-    ): HealthRepository {
-        val isDemoMode = runBlocking {
-            context.dataStore.data.map { it[DEMO_MODE_KEY] ?: false }.first()
-        }
-        return if (isDemoMode) demoRepo else realRepo
-    }
+        dynamicRepo: DynamicHealthRepository
+    ): HealthRepository = dynamicRepo
 }

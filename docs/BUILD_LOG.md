@@ -7,3 +7,4 @@ Track of all tasks completed in Watch Age, marked by author.
 - Task 2.1-2.5: Implement nine evidence-based metric hazard ratio functions in MetricFunctions.kt with exact coefficients from SPEC.pdf in Evidence.kt and passing unit tests — built with Antigravity
 - Task 3.1-3.5: Implement AgeModel.kt with 3-cluster correlation combination, 1000-draw log-normal Monte Carlo uncertainty, 21-day data gate, pace of aging projection, and passing unit tests — built with Antigravity
 - Task 4.1-4.5: Implement Ghost Doctor AWS Lambda handler with safe summary schema and GhostDoctorClient with robust offline fallback — built with Antigravity
+- Task 5.1-5.9: Implement complete Haunted House UI with sunrise glow, flickering bad-sleep lights, ghost pulse indicators, 9 manor rooms, breakdown bar chart with study citations, trend charts, and runtime Demo Mode toggling — built with Antigravity

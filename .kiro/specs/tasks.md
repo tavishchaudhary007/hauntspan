@@ -66,15 +66,15 @@ Six phases, executed in order. A phase must pass its own tests before the next b
 
 | # | Task | Status |
 |---|------|--------|
-| 5.1 | Create Compose theme (Color.kt, Theme.kt) — dark haunted-house palette | ⬜ |
-| 5.2 | Build HouseScreen + HouseViewModel (animated haunted house, nine rooms) | ⬜ |
-| 5.3 | Build BreakdownScreen + BreakdownViewModel (per-metric bar chart) | ⬜ |
-| 5.4 | Build TrendsScreen + TrendsViewModel (weekly age line chart) | ⬜ |
-| 5.5 | Build AboutScreen (metrics explanation, caveats, not-medical-advice notice) | ⬜ |
-| 5.6 | Update NavGraph.kt with all five destinations and bottom navigation bar | ⬜ |
-| 5.7 | Integrate Ghost Doctor speech-bubble dialog into HouseScreen | ⬜ |
-| 5.8 | Add Demo Mode toggle (switches repository binding at runtime) | ⬜ |
-| 5.9 | Verify Phase 5: haunted house renders at 60 fps, all screens navigate correctly | ⬜ |
+| 5.1 | Create Compose theme (Color.kt, Theme.kt) — dark haunted-house palette | ✅ |
+| 5.2 | Build HouseScreen + HouseViewModel (animated haunted house, nine rooms) | ✅ |
+| 5.3 | Build BreakdownScreen + BreakdownViewModel (per-metric bar chart) | ✅ |
+| 5.4 | Build TrendsScreen + TrendsViewModel (weekly age line chart) | ✅ |
+| 5.5 | Build AboutScreen (metrics explanation, caveats, not-medical-advice notice) | ✅ |
+| 5.6 | Update NavGraph.kt with all five destinations and bottom navigation bar | ✅ |
+| 5.7 | Integrate Ghost Doctor speech-bubble dialog into HouseScreen | ✅ |
+| 5.8 | Add Demo Mode toggle (switches repository binding at runtime) | ✅ |
+| 5.9 | Verify Phase 5: haunted house renders at 60 fps, all screens navigate correctly | ✅ |
 
 ---
 
