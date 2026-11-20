@@ -4,10 +4,9 @@ import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.lifecycleScope
 import com.watchage.data.HealthRepository
@@ -32,6 +32,7 @@ import javax.inject.Inject
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 val DEMO_MODE_KEY = booleanPreferencesKey("demo_mode")
+val CHRONOLOGICAL_AGE_KEY = doublePreferencesKey("chronological_age")
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         lifecycleScope.launch {
@@ -64,8 +66,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Scaffold(
-                    containerColor = HauntedBlack,
+                WatchAgeNavGraph(
+                    isDemoMode = isDemoMode,
                     topBar = {
                         TopAppBar(
                             title = {
@@ -83,33 +85,6 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }) {
                                         Text("Grant Access", color = AmberAccent)
-                                    }
-                                }
-
-                                if (!isDemoMode && permissionState == PermissionManager.State.CONNECTED) {
-                                    IconButton(
-                                        onClick = {
-                                            scope.launch {
-                                                isSyncing = true
-                                                runCatching { repository.syncFromHealth(60) }
-                                                isSyncing = false
-                                            }
-                                        },
-                                        enabled = !isSyncing
-                                    ) {
-                                        if (isSyncing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                color = AmberAccent,
-                                                strokeWidth = 2.dp
-                                            )
-                                        } else {
-                                            Icon(
-                                                Icons.Default.Sync,
-                                                contentDescription = "Sync from Samsung Health",
-                                                tint = AmberAccent
-                                            )
-                                        }
                                     }
                                 }
 
@@ -134,11 +109,7 @@ class MainActivity : ComponentActivity() {
                             )
                         )
                     }
-                ) { innerPadding ->
-                    Box(Modifier.padding(innerPadding)) {
-                        WatchAgeNavGraph(isDemoMode = isDemoMode)
-                    }
-                }
+                )
             }
         }
     }

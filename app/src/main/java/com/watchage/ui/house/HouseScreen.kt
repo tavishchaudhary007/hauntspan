@@ -16,8 +16,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +27,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,12 +36,28 @@ import com.watchage.engine.AgeResult
 import com.watchage.ui.theme.*
 import kotlin.math.abs
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HouseScreen(
     onNavigateToProbe: () -> Unit = {},
     viewModel: HouseViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    val pullToRefreshState = rememberPullToRefreshState()
+
+    if (pullToRefreshState.isRefreshing) {
+        LaunchedEffect(true) {
+            viewModel.syncHealthData()
+        }
+    }
+
+    LaunchedEffect(state.isSyncing) {
+        if (state.isSyncing) {
+            pullToRefreshState.startRefresh()
+        } else {
+            pullToRefreshState.endRefresh()
+        }
+    }
 
     // Sunrise background transition when a good workout occurred (SPEC Sec 8.4)
     val backgroundBrush = if (state.hasGoodWorkoutToday) {
@@ -62,6 +81,7 @@ fun HouseScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(backgroundBrush)
+            .nestedScroll(pullToRefreshState.nestedScrollConnection)
     ) {
         Column(
             modifier = Modifier
@@ -85,29 +105,12 @@ fun HouseScreen(
                     )
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(32.dp).padding(4.dp),
-                            color = AmberAccent,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        IconButton(onClick = { viewModel.syncHealthData() }) {
-                            Icon(
-                                Icons.Default.Sync,
-                                contentDescription = "Sync Samsung Health",
-                                tint = AmberAccent.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                    IconButton(onClick = onNavigateToProbe) {
-                        Icon(
-                            Icons.Default.BugReport,
-                            contentDescription = "Sensor Probe & JSON Export",
-                            tint = AmberAccent.copy(alpha = 0.8f)
-                        )
-                    }
+                IconButton(onClick = onNavigateToProbe) {
+                    Icon(
+                        Icons.Default.BugReport,
+                        contentDescription = "Sensor Probe & JSON Export",
+                        tint = AmberAccent.copy(alpha = 0.8f)
+                    )
                 }
             }
 
@@ -137,14 +140,19 @@ fun HouseScreen(
                 is AgeResult.Insufficient -> {
                     InsufficientCard(
                         result = result,
-                        isSyncing = state.isSyncing,
-                        onSyncClick = { viewModel.syncHealthData() }
+                        chronologicalAge = state.chronologicalAge,
+                        onEditAge = { viewModel.openAgeEditDialog() }
                     )
                 }
 
                 is AgeResult.Computed -> {
                     // Headline Biological Age + Range + Pace
-                    AgeHeadlineCard(result, hasElevatedRhr = state.hasElevatedSleepingRhr)
+                    AgeHeadlineCard(
+                        result = result,
+                        chronologicalAge = state.chronologicalAge,
+                        hasElevatedRhr = state.hasElevatedSleepingRhr,
+                        onEditAge = { viewModel.openAgeEditDialog() }
+                    )
 
                     Spacer(Modifier.height(16.dp))
 
@@ -217,14 +225,29 @@ fun HouseScreen(
                 }
             }
         }
+
+        if (state.showAgeEditDialog) {
+            AgeEditDialog(
+                currentAge = state.chronologicalAge,
+                onConfirm = { viewModel.setChronologicalAge(it) },
+                onDismiss = { viewModel.dismissAgeEditDialog() }
+            )
+        }
+
+        PullToRefreshContainer(
+            state = pullToRefreshState,
+            modifier = Modifier.align(Alignment.TopCenter),
+            containerColor = HauntedDarkGray,
+            contentColor = AmberAccent
+        )
     }
 }
 
 @Composable
 private fun InsufficientCard(
     result: AgeResult.Insufficient,
-    isSyncing: Boolean,
-    onSyncClick: () -> Unit
+    chronologicalAge: Double,
+    onEditAge: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
@@ -232,8 +255,20 @@ private fun InsufficientCard(
         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
     ) {
         Column(Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text("🕯 Calibrating Manor", color = AmberLight, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { onEditAge() }
+                ) {
+                    Text("Age: %.0f".format(chronologicalAge), color = AmberAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.Edit, contentDescription = "Edit Age", tint = AmberAccent, modifier = Modifier.size(14.dp))
+                }
             }
             Spacer(Modifier.height(8.dp))
             Text(
@@ -255,27 +290,18 @@ private fun InsufficientCard(
                 fontSize = 12.sp
             )
 
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = onSyncClick,
-                enabled = !isSyncing,
-                colors = ButtonDefaults.buttonColors(containerColor = AmberAccent),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp)
+            Spacer(Modifier.height(14.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                if (isSyncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        color = HauntedBlack,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Reading Samsung Health...", color = HauntedBlack, fontWeight = FontWeight.Bold)
-                } else {
-                    Icon(Icons.Default.Sync, contentDescription = null, tint = HauntedBlack)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Sync Samsung Health Now", color = HauntedBlack, fontWeight = FontWeight.Bold)
-                }
+                Text(
+                    "⬇️ Swipe down to refresh Samsung Health data",
+                    color = AmberLight,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
 
             Spacer(Modifier.height(8.dp))
@@ -289,7 +315,12 @@ private fun InsufficientCard(
 }
 
 @Composable
-private fun AgeHeadlineCard(result: AgeResult.Computed, hasElevatedRhr: Boolean) {
+private fun AgeHeadlineCard(
+    result: AgeResult.Computed,
+    chronologicalAge: Double,
+    hasElevatedRhr: Boolean,
+    onEditAge: () -> Unit
+) {
     // Floating ghost animation when sleeping RHR is high or notable spike (SPEC Sec 8.4)
     val infiniteTransition = rememberInfiniteTransition(label = "ghostFloat")
     val ghostOffsetY by infiniteTransition.animateFloat(
@@ -317,14 +348,13 @@ private fun AgeHeadlineCard(result: AgeResult.Computed, hasElevatedRhr: Boolean)
             ) {
                 Text("ESTIMATED EQUIVALENT AGE", color = MutedWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
 
-                if (result.isFullyCalibrated) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MutedGreenLight, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Fully Calibrated (90d)", color = MutedGreenLight, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                } else {
-                    Text("Calibrated (21d)", color = AmberLight, fontSize = 10.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { onEditAge() }
+                ) {
+                    Text("Real Age: %.0f".format(chronologicalAge), color = AmberAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.Edit, contentDescription = "Edit Age", tint = AmberAccent, modifier = Modifier.size(14.dp))
                 }
             }
 
@@ -348,6 +378,15 @@ private fun AgeHeadlineCard(result: AgeResult.Computed, hasElevatedRhr: Boolean)
                         color = GhostWhite,
                         fontWeight = FontWeight.Medium
                     )
+
+                    if (chronologicalAge < 30.0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "💡 Risk profile of habits for age %.0f (SPEC §3)".format(chronologicalAge),
+                            fontSize = 11.sp,
+                            color = AmberLight.copy(alpha = 0.9f)
+                        )
+                    }
                 }
 
                 // If ghosts present: show floating ghost indicator
@@ -528,4 +567,72 @@ private fun GhostDoctorBubble(message: String, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun AgeEditDialog(
+    currentAge: Double,
+    onConfirm: (Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var textValue by remember { mutableStateOf("%.0f".format(currentAge)) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HauntedDarkGray,
+        title = {
+            Text("Set Chronological Age", color = AmberAccent, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column {
+                Text(
+                    "Set your actual age to anchor your biological equivalent age and pace.",
+                    color = GhostWhite,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = textValue,
+                    onValueChange = {
+                        textValue = it
+                        errorMessage = null
+                    },
+                    label = { Text("Age (years)", color = MutedWhite) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = GhostWhite,
+                        unfocusedTextColor = GhostWhite,
+                        focusedBorderColor = AmberAccent,
+                        unfocusedBorderColor = HauntedGray
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                errorMessage?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, color = DangerRedLight, fontSize = 11.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val age = textValue.toDoubleOrNull()
+                    if (age != null && age in 10.0..110.0) {
+                        onConfirm(age)
+                    } else {
+                        errorMessage = "Please enter a valid age between 10 and 110"
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AmberAccent)
+            ) {
+                Text("Save", color = HauntedBlack, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = MutedWhite)
+            }
+        }
+    )
 }

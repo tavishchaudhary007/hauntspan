@@ -59,4 +59,8 @@ class DynamicHealthRepository @Inject constructor(
 
     override suspend fun syncFromHealth(windowDays: Int): Int =
         if (isDemo()) demoRepo.syncFromHealth(windowDays) else realRepo.syncFromHealth(windowDays)
+
+    override suspend fun updateChronologicalAge(age: Double) {
+        if (isDemo()) demoRepo.updateChronologicalAge(age) else realRepo.updateChronologicalAge(age)
+    }
 }

@@ -39,11 +39,15 @@ private val bottomNavItems = listOf(
 )
 
 @Composable
-fun WatchAgeNavGraph(isDemoMode: Boolean) {
+fun WatchAgeNavGraph(
+    isDemoMode: Boolean,
+    topBar: @Composable () -> Unit = {}
+) {
     val navController = rememberNavController()
 
     Scaffold(
         containerColor = HauntedBlack,
+        topBar = topBar,
         bottomBar = {
             NavigationBar(containerColor = HauntedDarkGray) {
                 val navBackStackEntry by navController.currentBackStackEntryAsState()

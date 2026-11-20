@@ -19,4 +19,7 @@ interface HealthRepository {
 
     /** Sync historical health data from Samsung Health. Returns number of snapshots saved. */
     suspend fun syncFromHealth(windowDays: Int = 60): Int
+
+    /** Updates chronological age across all stored snapshots. */
+    suspend fun updateChronologicalAge(age: Double)
 }

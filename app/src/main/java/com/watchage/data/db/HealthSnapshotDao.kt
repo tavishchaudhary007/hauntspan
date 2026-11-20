@@ -39,6 +39,9 @@ interface HealthSnapshotDao {
     @Query("SELECT * FROM health_snapshots ORDER BY date DESC LIMIT 1")
     suspend fun getLatest(): HealthSnapshot?
 
+    @Query("UPDATE health_snapshots SET chronologicalAge = :age")
+    suspend fun updateChronologicalAge(age: Double)
+
     @Query("DELETE FROM health_snapshots")
     suspend fun deleteAll()
 }

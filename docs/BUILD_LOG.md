@@ -10,3 +10,4 @@ Track of all tasks completed in Watch Age, marked by author.
 - Task 5.1-5.9: Implement complete Haunted House UI with sunrise glow, flickering bad-sleep lights, ghost pulse indicators, 9 manor rooms, breakdown bar chart with study citations, trend charts, and runtime Demo Mode toggling — built with Antigravity
 - Task 6.1-6.5: Pass all unit tests, resolve Android lint issues, verify zero API keys in source, and assemble verified debug APK — built with Antigravity
 - Task 1.15 & 5.8: Implement historical Samsung Health data backfill and on-demand sync button across UI — built with Antigravity
+- Task 3.6 & 8.1: Support configurable chronological age, DOB multi-format parser, younger user caveat banner, and instant model recalculation — built with Antigravity

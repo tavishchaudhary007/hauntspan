@@ -34,4 +34,8 @@ class DemoHealthRepository @Inject constructor(
     override suspend fun snapshotCount(): Int = snapshots.size
 
     override suspend fun syncFromHealth(windowDays: Int): Int = snapshots.size
+
+    override suspend fun updateChronologicalAge(age: Double) {
+        // In demo mode, snapshots are static
+    }
 }
