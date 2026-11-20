@@ -17,7 +17,7 @@ import sys
 import os
 import json
 import argparse
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 # Add lambda/ghost_doctor to path to reuse the official Lambda handler
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lambda", "ghost_doctor"))
@@ -25,6 +25,8 @@ import index
 
 
 class GhostDoctorHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    timeout = 60
     def do_OPTIONS(self):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -58,7 +60,18 @@ class GhostDoctorHandler(BaseHTTPRequestHandler):
         self.wfile.write(response_body.encode("utf-8"))
 
     def log_message(self, format, *args):
-        print(f"[GhostDoctorProxy] {self.address_string()} - {args[0] % args[1:]}")
+        print(f"[GhostDoctorProxy] {self.address_string()} - {format % args}", flush=True)
+
+
+def load_key_from_local_properties() -> str:
+    prop_path = os.path.join(os.path.dirname(__file__), "..", "local.properties")
+    if os.path.exists(prop_path):
+        with open(prop_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("GEMINI_API_KEY="):
+                    return line.split("=", 1)[1].strip()
+    return ""
 
 
 def main():
@@ -67,7 +80,7 @@ def main():
     parser.add_argument("--key", type=str, default="", help="Gemini API Key (or set GEMINI_API_KEY env var)")
     args = parser.parse_args()
 
-    api_key = args.key or os.environ.get("GEMINI_API_KEY", "")
+    api_key = args.key or os.environ.get("GEMINI_API_KEY", "") or load_key_from_local_properties()
     if not api_key:
         print("\n⚠️ WARNING: GEMINI_API_KEY is not set!")
         print("To enable live Gemini AI generation, provide --key YOUR_KEY or set GEMINI_API_KEY.")
@@ -77,7 +90,7 @@ def main():
         print("\n🔮 GEMINI_API_KEY detected. Ghost Doctor is ready to consult the spirits!")
 
     server_address = ("", args.port)
-    httpd = HTTPServer(server_address, GhostDoctorHandler)
+    httpd = ThreadingHTTPServer(server_address, GhostDoctorHandler)
     print(f"👻 Ghost Doctor Proxy running on http://127.0.0.1:{args.port}/ghost")
     print(f"👉 For USB testing on real Android phone, run:")
     print(f"   adb reverse tcp:{args.port} tcp:{args.port}\n")

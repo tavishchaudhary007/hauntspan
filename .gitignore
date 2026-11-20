@@ -11,3 +11,7 @@ local.properties
 app/build/
 lambda/.aws-sam/
 .kotlin/
+.env
+*.env
+__pycache__/
+*.pyc

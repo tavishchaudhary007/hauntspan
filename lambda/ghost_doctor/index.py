@@ -9,8 +9,8 @@ import os
 import urllib.request
 import urllib.error
 
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
-FALLBACK_MODEL_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
+FALLBACK_MODEL_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
 
 MAX_WORDS = 300  # per spec Section 5
 
@@ -56,7 +56,7 @@ Provide a creepy but genuinely useful one-paragraph health commentary. End with 
 def call_gemini(prompt: str, api_key: str, model_url: str) -> str:
     body = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"maxOutputTokens": 512, "temperature": 0.9}
+        "generationConfig": {"maxOutputTokens": 350, "temperature": 0.8}
     }).encode()
 
     req = urllib.request.Request(
@@ -65,7 +65,7 @@ def call_gemini(prompt: str, api_key: str, model_url: str) -> str:
         headers={"Content-Type": "application/json"},
         method="POST"
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=25) as resp:
         data = json.loads(resp.read())
     return data["candidates"][0]["content"]["parts"][0]["text"]
 
@@ -86,11 +86,12 @@ def handler(event, context):
     for url in (GEMINI_URL, FALLBACK_MODEL_URL):
         try:
             message = call_gemini(prompt, api_key, url)
-            break
-        except (urllib.error.URLError, KeyError, IndexError):
+            if message:
+                break
+        except Exception:
             continue
 
-    if message is None:
+    if not message:
         message = OFFLINE_FALLBACK
 
     return {

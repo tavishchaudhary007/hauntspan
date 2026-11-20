@@ -12,3 +12,4 @@ Track of all tasks completed in Watch Age, marked by author.
 - Task 1.15 & 5.8: Implement historical Samsung Health data backfill and on-demand sync button across UI — built with Antigravity
 - Task 3.6 & 8.1: Support configurable chronological age, DOB multi-format parser, younger user caveat banner, and instant model recalculation — built with Antigravity
 - Task 4.6 & 5.7: Implement rich dynamic offline Ghost Doctor template narration, calibration status support, cleartext network permission, and local Python proxy runner — built with Antigravity
+- Task 4.7: Configure secure local proxy connection with Gemini 3.5 Flash, 35s OkHttp read timeout, and automatic local.properties loading — built with Antigravity
