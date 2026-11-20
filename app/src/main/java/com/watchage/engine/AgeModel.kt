@@ -2,47 +2,80 @@ package com.watchage.engine
 
 import com.watchage.Evidence
 import com.watchage.data.db.HealthSnapshot
+import java.util.Random
 import kotlin.math.abs
-import kotlin.random.Random
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /** Output of the age model. */
 sealed class AgeResult {
-    /** Insufficient data — fewer than MIN_DATA_DAYS snapshots. */
-    data class Insufficient(val daysAvailable: Int) : AgeResult()
+    /**
+     * Insufficient data — fewer than MIN_DATA_DAYS (21) snapshots or fewer than 4 metrics present.
+     * Keeps backward-compatible primary constructor.
+     */
+    data class Insufficient(
+        val daysAvailable: Int,
+        val metricsCount: Int = 0,
+        val message: String = "Calibrating: needs 21 days of data"
+    ) : AgeResult()
 
     /** Computed result. */
     data class Computed(
-        /** Biological weekly age in years. */
+        /** Biological weekly age in years = real age + clamped shift. */
         val weeklyAge: Double,
         /** 10th percentile of Monte Carlo range. */
         val rangeLow: Double,
         /** 90th percentile of Monte Carlo range. */
         val rangeHigh: Double,
-        /** Pace of aging: Δweekly_age / Δtime, in years/year. 1.0 = normal. */
+        /** Pace of aging: projected age delta over 0.5 yr. 1.0 = normal steady aging. */
         val paceOfAging: Double,
-        /** Per-metric delta years map, keyed by metric name. */
+        /** Per-metric delta years map, keyed by metric name (SPEC Sec 5 UI Breakdown). */
         val perMetricYears: Map<String, Double>,
-        /** Human-readable notable events (extremes). */
-        val notableEvents: List<String>
+        /** Human-readable notable events (extremes, night spikes, strong habits). */
+        val notableEvents: List<String>,
+        /** Whether >= 90 days of data are available. */
+        val isFullyCalibrated: Boolean = false
     ) : AgeResult()
 }
 
+/**
+ * AgeModel — implements the evidence-based mortality risk hazard aggregation model.
+ *
+ * Rules (SPEC Sec 3, 7, 8):
+ *   1. Nine metrics mapped to ln(HR).
+ *   2. Group into 3 clusters: Fitness {VO2max, RHR, lean_mass},
+ *      Activity {steps, zones low, zones high, strength}, Sleep {consistency, duration}.
+ *   3. Within cluster: sort by |ln(HR)| descending; total = largest + 0.5 * rest.
+ *   4. Total hazard: sum cluster totals.
+ *   5. Age shift: years = Evidence.YEARS_PER_LN_HR * totalLnHr (WHOOP: risk ~10% per year).
+ *   6. Clamp to ±10 years.
+ *   7. Monte Carlo: 1,000 draws over study 95% CIs (log-normal) + VO2max input noise.
+ *   8. Gate: require >= 21 days of data and >= 4 metrics present; "calibrating" before.
+ *   9. Pace of aging: 30-day projection held for 6 months, clamped [-1.0x, 3.0x].
+ */
 object AgeModel {
 
-    /**
-     * Compute the biological age result from [snapshots].
-     * Uses the last [Evidence.MIN_DATA_DAYS] entries (or fewer → Insufficient).
-     *
-     * @param chronologicalAge chronological age in years (from user profile).
-     */
-    fun compute(snapshots: List<HealthSnapshot>, chronologicalAge: Double): AgeResult {
+    fun compute(
+        snapshots: List<HealthSnapshot>,
+        chronologicalAge: Double,
+        isMale: Boolean = true
+    ): AgeResult {
         if (snapshots.size < Evidence.MIN_DATA_DAYS) {
-            return AgeResult.Insufficient(snapshots.size)
+            val metricsCount = countPresentMetrics(snapshots)
+            return AgeResult.Insufficient(
+                daysAvailable = snapshots.size,
+                metricsCount = metricsCount,
+                message = "Calibrating: needs ${Evidence.MIN_DATA_DAYS} days of data (${snapshots.size}/${Evidence.MIN_DATA_DAYS} recorded)"
+            )
         }
 
-        val window = snapshots.takeLast(Evidence.MIN_DATA_DAYS)
+        // Use up to TOTAL_HISTORY_DAYS (180 days)
+        val window = snapshots.takeLast(Evidence.TOTAL_HISTORY_DAYS)
 
-        // Average each metric over the window
+        // Compute averages across window
         val avgSleepDuration = window.mapNotNull { it.sleepDurationHours }.averageOrNull()
         val avgSRI = window.mapNotNull { it.sleepRegularityIndex }.averageOrNull()
         val avgSteps = window.mapNotNull { it.stepsPerDay }.averageOrNull()
@@ -53,127 +86,335 @@ object AgeModel {
         val avgRestingHr = window.mapNotNull { it.restingHrBpm }.averageOrNull()
         val avgLeanMass = window.mapNotNull { it.leanMassFraction }.averageOrNull()
 
-        // Per-metric deltas
-        val deltas = mapOf(
-            "sleep_duration" to sleepDurationDelta(avgSleepDuration),
-            "sleep_consistency" to sleepConsistencyDelta(avgSRI),
-            "steps" to stepsDelta(avgSteps),
-            "hr_zones_low" to hrZonesLowDelta(avgZonesLow),
-            "hr_zones_high" to hrZonesHighDelta(avgZonesHigh),
-            "strength" to strengthDelta(avgStrength),
-            "vo2max" to vo2MaxDelta(avgVo2, avgRestingHr),
-            "resting_hr" to restingHrDelta(avgRestingHr),
-            "lean_mass" to leanMassDelta(avgLeanMass)
+        // Check 4-metric presence gate (SPEC Sec 3.6, 8.3)
+        val presentMetricsList = listOfNotNull(
+            avgSleepDuration, avgSRI, avgSteps, avgZonesLow, avgZonesHigh,
+            avgStrength, avgVo2 ?: avgRestingHr, avgRestingHr, avgLeanMass
         )
-
-        val weights = mapOf(
-            "sleep_duration" to Evidence.WEIGHT_SLEEP_DURATION,
-            "sleep_consistency" to Evidence.WEIGHT_SLEEP_CONSISTENCY,
-            "steps" to Evidence.WEIGHT_STEPS,
-            "hr_zones_low" to Evidence.WEIGHT_HR_ZONES_LOW,
-            "hr_zones_high" to Evidence.WEIGHT_HR_ZONES_HIGH,
-            "strength" to Evidence.WEIGHT_STRENGTH,
-            "vo2max" to Evidence.WEIGHT_VO2MAX,
-            "resting_hr" to Evidence.WEIGHT_RESTING_HR,
-            "lean_mass" to Evidence.WEIGHT_LEAN_MASS
-        )
-
-        // Cluster overlap rule: dampen when ≥ CLUSTER_MIN_SIZE metrics in same direction
-        val positiveCount = deltas.values.count { it > 0 }
-        val negativeCount = deltas.values.count { it < 0 }
-        val clusterDampen = when {
-            positiveCount >= Evidence.CLUSTER_MIN_SIZE -> 1.0 - Evidence.CLUSTER_OVERLAP_DAMPEN
-            negativeCount >= Evidence.CLUSTER_MIN_SIZE -> 1.0 - Evidence.CLUSTER_OVERLAP_DAMPEN
-            else -> 1.0
+        if (presentMetricsList.size < Evidence.MIN_METRICS_PRESENT) {
+            return AgeResult.Insufficient(
+                daysAvailable = snapshots.size,
+                metricsCount = presentMetricsList.size,
+                message = "Calibrating: at least ${Evidence.MIN_METRICS_PRESENT} metrics required (${presentMetricsList.size} detected)"
+            )
         }
 
-        // Weighted sum
-        val rawDelta = deltas.entries.sumOf { (key, delta) ->
-            (weights[key] ?: 0.0) * delta
-        } * clusterDampen
+        // Compute ln(HR) for all 9 metrics
+        val lnHrSleepDuration = sleepDurationLnHr(avgSleepDuration)
+        val lnHrSleepConsistency = sleepConsistencyLnHr(avgSRI)
+        val lnHrSteps = stepsLnHr(avgSteps, chronologicalAge)
+        val lnHrZonesLow = hrZonesLowLnHr(avgZonesLow, chronologicalAge)
+        val lnHrZonesHigh = hrZonesHighLnHr(avgZonesHigh, chronologicalAge)
+        val lnHrStrength = strengthLnHr(avgStrength)
+        val lnHrVo2 = vo2MaxLnHr(avgVo2, restingHr = avgRestingHr, chronologicalAge = chronologicalAge, isMale = isMale)
+        val lnHrRestingHr = restingHrLnHr(avgRestingHr, isMale = isMale)
+        val lnHrLeanMass = leanMassLnHr(avgLeanMass, isMale = isMale)
 
-        // ±10-year clamp
-        val clampedDelta = rawDelta.coerceIn(-Evidence.CLAMP_YEARS, Evidence.CLAMP_YEARS)
-        val weeklyAge = chronologicalAge + clampedDelta
+        // Cluster combination (SPEC Sec 3.2, 7.4)
+        val fitnessCluster = combineCluster(listOf(lnHrVo2, lnHrRestingHr, lnHrLeanMass))
+        val activityCluster = combineCluster(listOf(lnHrSteps, lnHrZonesLow, lnHrZonesHigh, lnHrStrength))
+        val sleepCluster = combineCluster(listOf(lnHrSleepConsistency, lnHrSleepDuration))
 
-        // Monte Carlo range
-        val (rangeLow, rangeHigh) = monteCarloRange(
-            chronologicalAge, deltas, weights, clusterDampen
+        val totalLnHr = fitnessCluster + activityCluster + sleepCluster
+        val rawShift = Evidence.YEARS_PER_LN_HR * totalLnHr
+        val clampedShift = rawShift.coerceIn(-Evidence.CLAMP_YEARS, Evidence.CLAMP_YEARS)
+        val weeklyAge = chronologicalAge + clampedShift
+
+        // Individual metric deltas for Breakdown UI
+        val perMetricYears = mapOf(
+            "sleep_duration" to Evidence.YEARS_PER_LN_HR * lnHrSleepDuration,
+            "sleep_consistency" to Evidence.YEARS_PER_LN_HR * lnHrSleepConsistency,
+            "steps" to Evidence.YEARS_PER_LN_HR * lnHrSteps,
+            "hr_zones_low" to Evidence.YEARS_PER_LN_HR * lnHrZonesLow,
+            "hr_zones_high" to Evidence.YEARS_PER_LN_HR * lnHrZonesHigh,
+            "strength" to Evidence.YEARS_PER_LN_HR * lnHrStrength,
+            "vo2max" to Evidence.YEARS_PER_LN_HR * lnHrVo2,
+            "resting_hr" to Evidence.YEARS_PER_LN_HR * lnHrRestingHr,
+            "lean_mass" to Evidence.YEARS_PER_LN_HR * lnHrLeanMass
         )
 
-        // Pace of aging (compare first and last half of window)
-        val paceOfAging = computePaceOfAging(window, chronologicalAge)
+        // Monte Carlo 1,000 draws over study 95% CIs + VO2 noise (SPEC Sec 3.5, 8.3)
+        val (rangeLow, rangeHigh) = monteCarloRange(
+            chronologicalAge = chronologicalAge,
+            isMale = isMale,
+            avgSleepDuration = avgSleepDuration,
+            avgSRI = avgSRI,
+            avgSteps = avgSteps,
+            avgZonesLow = avgZonesLow,
+            avgZonesHigh = avgZonesHigh,
+            avgStrength = avgStrength,
+            avgVo2 = avgVo2,
+            avgRestingHr = avgRestingHr,
+            avgLeanMass = avgLeanMass
+        )
 
-        // Notable events
-        val notable = buildNotableEvents(deltas)
+        // Pace of aging (SPEC Sec 7.5: 30-day projection held for 6 months)
+        val paceOfAging = computePaceOfAging(window, chronologicalAge, isMale, currentShift = clampedShift)
+
+        // Notable events (SPEC Sec 8.4)
+        val notable = buildNotableEvents(window, perMetricYears)
+
+        val isFullyCalibrated = snapshots.size >= Evidence.FULL_CALIBRATION_DAYS
 
         return AgeResult.Computed(
             weeklyAge = weeklyAge,
             rangeLow = rangeLow,
             rangeHigh = rangeHigh,
             paceOfAging = paceOfAging,
-            perMetricYears = deltas,
-            notableEvents = notable
+            perMetricYears = perMetricYears,
+            notableEvents = notable,
+            isFullyCalibrated = isFullyCalibrated
         )
     }
 
+    /**
+     * Combines metrics within a single cluster:
+     * Sort by |ln(HR)| descending: total = largest + 0.5 * sum(rest).
+     * [SPEC Sec 3.2, 7.4]
+     */
+    fun combineCluster(lnHrs: List<Double>): Double {
+        val nonZero = lnHrs.filter { it != 0.0 }
+        if (nonZero.isEmpty()) return 0.0
+        val sorted = nonZero.sortedByDescending { abs(it) }
+        val largest = sorted.first()
+        val rest = sorted.drop(1)
+        return largest + Evidence.CLUSTER_SECONDARY_WEIGHT * rest.sum()
+    }
+
+    /**
+     * 1,000 draws sampling each study coefficient from log-normal 95% CI
+     * plus VO2max input noise (SD = 5.0 ml/kg/min).
+     * [SPEC Sec 3.5, 8.3]
+     */
     private fun monteCarloRange(
         chronologicalAge: Double,
-        deltas: Map<String, Double>,
-        weights: Map<String, Double>,
-        clusterDampen: Double,
-        rng: Random = Random.Default
+        isMale: Boolean,
+        avgSleepDuration: Double?,
+        avgSRI: Double?,
+        avgSteps: Double?,
+        avgZonesLow: Double?,
+        avgZonesHigh: Double?,
+        avgStrength: Double?,
+        avgVo2: Double?,
+        avgRestingHr: Double?,
+        avgLeanMass: Double?,
+        rng: Random = Random(42)
     ): Pair<Double, Double> {
+        // Compute standard errors from 95% CIs: SE = (ln(upper) - ln(lower)) / (2 * 1.96)
+        val seVo2 = (ln(Evidence.VO2MAX_RR_CI_HIGH) - ln(Evidence.VO2MAX_RR_CI_LOW)) / (2.0 * Evidence.CI_95_Z)
+        val seRhr = (ln(Evidence.RHR_RR_CI_HIGH) - ln(Evidence.RHR_RR_CI_LOW)) / (2.0 * Evidence.CI_95_Z)
+        val seSteps = (ln(Evidence.STEPS_RR_CI_HIGH) - ln(Evidence.STEPS_RR_CI_LOW)) / (2.0 * Evidence.CI_95_Z)
+        val seStrength = (ln(Evidence.STRENGTH_RR_CI_HIGH) - ln(Evidence.STRENGTH_RR_CI_LOW)) / (2.0 * Evidence.CI_95_Z)
+        val seSri = (ln(Evidence.SRI_RR_CI_HIGH) - ln(Evidence.SRI_RR_CI_LOW)) / (2.0 * Evidence.CI_95_Z)
+        val seSleep = (ln(Evidence.SLEEP_SHORT_CI_HIGH) - ln(Evidence.SLEEP_SHORT_CI_LOW)) / (2.0 * Evidence.CI_95_Z)
+        val seLean = (ln(Evidence.LEAN_MASS_CI_HIGH) - ln(Evidence.LEAN_MASS_CI_LOW)) / (2.0 * Evidence.CI_95_Z)
+
         val samples = DoubleArray(Evidence.MONTE_CARLO_SAMPLES) {
-            val noisyDelta = deltas.entries.sumOf { (key, delta) ->
-                val noise = 1.0 + rng.nextDouble(-Evidence.MONTE_CARLO_NOISE_FRACTION, Evidence.MONTE_CARLO_NOISE_FRACTION)
-                (weights[key] ?: 0.0) * delta * noise
-            } * clusterDampen
-            chronologicalAge + noisyDelta.coerceIn(-Evidence.CLAMP_YEARS, Evidence.CLAMP_YEARS)
+            val zVo2 = rng.nextGaussian()
+            val zRhr = rng.nextGaussian()
+            val zSteps = rng.nextGaussian()
+            val zStrength = rng.nextGaussian()
+            val zSri = rng.nextGaussian()
+            val zSleep = rng.nextGaussian()
+            val zLean = rng.nextGaussian()
+            val zVo2Noise = rng.nextGaussian()
+
+            // Sampled RR values
+            val sampledRrVo2 = exp(ln(Evidence.VO2MAX_RR_PER_MET) + zVo2 * seVo2)
+            val sampledRrRhr = exp(ln(Evidence.RHR_RR_PER_10BPM) + zRhr * seRhr)
+            val sampledRrSteps = exp(ln(Evidence.STEPS_RR_PER_1000) + zSteps * seSteps)
+            val sampledRrStrength = exp(ln(Evidence.STRENGTH_RR_BENEFIT) + zStrength * seStrength)
+            val sampledRrSri = exp(ln(Evidence.SRI_RR_PER_SD) + zSri * seSri)
+            val sampledRrSleep = exp(ln(Evidence.SLEEP_SHORT_RR) + zSleep * seSleep)
+            val sampledRrLean = exp(ln(Evidence.LEAN_MASS_RR_PER_10PCT_FAT) + zLean * seLean)
+
+            // 1. Sleep duration
+            val drawSleepDur = if (avgSleepDuration != null && avgSleepDuration >= Evidence.SLEEP_DURATION_MIN_HOURS) {
+                if (avgSleepDuration < Evidence.SLEEP_DURATION_TARGET_LOW) {
+                    val range = Evidence.SLEEP_DURATION_TARGET_LOW - Evidence.SLEEP_DURATION_SHORT_CAP
+                    val deficit = (Evidence.SLEEP_DURATION_TARGET_LOW - avgSleepDuration).coerceIn(0.0, range)
+                    (deficit / range) * ln(sampledRrSleep)
+                } else {
+                    ln(Evidence.SLEEP_OPTIMAL_RR)
+                }
+            } else 0.0
+
+            // 2. SRI
+            val drawSri = if (avgSRI != null) {
+                val safeSri = avgSRI.coerceIn(Evidence.SRI_MIN, Evidence.SRI_PERFECT)
+                val sdDelta = ((safeSri - Evidence.SRI_TARGET) / Evidence.SRI_SD).coerceIn(-Evidence.SRI_CAP_SD, Evidence.SRI_CAP_SD)
+                ln(sampledRrSri) * sdDelta
+            } else 0.0
+
+            // 3. Steps
+            val drawSteps = if (avgSteps != null && avgSteps > 0.0) {
+                val targetSteps = if (chronologicalAge >= Evidence.AGE_THRESHOLD_OLDER) Evidence.STEPS_TARGET_OLDER else Evidence.STEPS_TARGET_YOUNG
+                val effectiveSteps = min(avgSteps, Evidence.STEPS_PLATEAU)
+                val ageMult = if (chronologicalAge >= Evidence.AGE_THRESHOLD_OLDER) Evidence.STEPS_OLDER_MULTIPLIER else 1.0
+                ln(sampledRrSteps) * ((effectiveSteps - targetSteps) / Evidence.STEPS_DIVISOR) * ageMult
+            } else 0.0
+
+            // 4. Zones Low
+            val drawZonesLow = hrZonesLowLnHr(avgZonesLow, chronologicalAge)
+
+            // 5. Zones High
+            val drawZonesHigh = hrZonesHighLnHr(avgZonesHigh, chronologicalAge)
+
+            // 6. Strength
+            val drawStrength = if (avgStrength != null && avgStrength > 0.0) {
+                if (avgStrength >= Evidence.STRENGTH_TARGET_MIN_WEEK) {
+                    ln(sampledRrStrength)
+                } else {
+                    (avgStrength / Evidence.STRENGTH_TARGET_MIN_WEEK) * ln(sampledRrStrength)
+                }
+            } else 0.0
+
+            // 7. VO2max with noise (SD = 5.0 ml/kg/min)
+            val targetVo2 = targetVo2Max(chronologicalAge, isMale)
+            val drawVo2 = when {
+                avgVo2 != null && avgVo2 > 0.0 -> {
+                    val noisyVo2 = max(0.0, avgVo2 + zVo2Noise * Evidence.VO2MAX_NOISE_SD)
+                    val metDelta = ((noisyVo2 - targetVo2) / Evidence.ML_PER_MET).coerceIn(-Evidence.VO2MAX_CAP_METS, Evidence.VO2MAX_CAP_METS)
+                    ln(sampledRrVo2) * metDelta
+                }
+                avgRestingHr != null && avgRestingHr in Evidence.RHR_MIN_PLAUSIBLE_BPM..Evidence.RHR_MAX_PLAUSIBLE_BPM -> {
+                    val est = jurcaVo2maxEstimate(restingHr = avgRestingHr, chronologicalAge = chronologicalAge, isMale = isMale)
+                    val noisyEst = max(0.0, est + zVo2Noise * Evidence.JURCA_VO2MAX_NOISE_SD)
+                    val metDelta = ((noisyEst - targetVo2) / Evidence.ML_PER_MET).coerceIn(-Evidence.VO2MAX_CAP_METS, Evidence.VO2MAX_CAP_METS)
+                    ln(sampledRrVo2) * metDelta * Evidence.JURCA_ESTIMATED_VO2MAX_WEIGHT
+                }
+                else -> 0.0
+            }
+
+            // 8. RHR
+            val targetRhr = if (isMale) Evidence.RHR_TARGET_MALE_BPM else Evidence.RHR_TARGET_FEMALE_BPM
+            val drawRhr = if (avgRestingHr != null && avgRestingHr in Evidence.RHR_MIN_PLAUSIBLE_BPM..Evidence.RHR_MAX_PLAUSIBLE_BPM) {
+                ln(sampledRrRhr) * ((avgRestingHr - targetRhr) / Evidence.RHR_DIVISOR_BPM)
+            } else 0.0
+
+            // 9. Lean mass
+            val drawLean = if (avgLeanMass != null && avgLeanMass > 0.0) {
+                val leanPct = if (avgLeanMass <= 1.0) avgLeanMass * 100.0 else avgLeanMass
+                val targetPct = if (isMale) Evidence.LEAN_MASS_TARGET_MALE_PCT else Evidence.LEAN_MASS_TARGET_FEMALE_PCT
+                if (leanPct < targetPct) {
+                    val deficit = (targetPct - leanPct).coerceAtMost(Evidence.LEAN_MASS_MAX_DEFICIT_PCT)
+                    ln(sampledRrLean) * (deficit / Evidence.LEAN_MASS_DIVISOR_PCT)
+                } else {
+                    val bonus = (leanPct - targetPct).coerceAtMost(Evidence.LEAN_MASS_MAX_BONUS_PCT)
+                    -ln(sampledRrLean) * (bonus / Evidence.LEAN_MASS_DIVISOR_PCT)
+                }
+            } else 0.0
+
+            // Cluster & sum
+            val fitClust = combineCluster(listOf(drawVo2, drawRhr, drawLean))
+            val actClust = combineCluster(listOf(drawSteps, drawZonesLow, drawZonesHigh, drawStrength))
+            val slpClust = combineCluster(listOf(drawSri, drawSleepDur))
+
+            val totLnHr = fitClust + actClust + slpClust
+            val sampleShift = (Evidence.YEARS_PER_LN_HR * totLnHr).coerceIn(-Evidence.CLAMP_YEARS, Evidence.CLAMP_YEARS)
+            chronologicalAge + sampleShift
         }
+
         samples.sort()
-        val low = samples[(Evidence.MONTE_CARLO_SAMPLES * Evidence.MONTE_CARLO_PERCENTILE_LOW).toInt()]
-        val high = samples[(Evidence.MONTE_CARLO_SAMPLES * Evidence.MONTE_CARLO_PERCENTILE_HIGH).toInt()]
-        return low to high  // guaranteed low ≤ high because array is sorted
+        val lowIdx = (Evidence.MONTE_CARLO_SAMPLES * Evidence.MONTE_CARLO_PERCENTILE_LOW).toInt()
+        val highIdx = (Evidence.MONTE_CARLO_SAMPLES * Evidence.MONTE_CARLO_PERCENTILE_HIGH).toInt()
+        return Pair(samples[lowIdx], samples[highIdx])
     }
 
-    private fun computePaceOfAging(window: List<HealthSnapshot>, chronologicalAge: Double): Double {
-        // Simplified: compare avg delta of first half vs second half of window
-        if (window.size < 2) return 1.0
-        val half = window.size / 2
-        val first = window.take(half)
-        val second = window.drop(half)
+    /**
+     * Pace of aging: projected age = model run on last-30-day averages, held for 6 months.
+     * pace = (projected - current) / 0.5 yr. Scale clamp -1.0x to 3.0x. 1.0 = steady.
+     * [SPEC Sec 7.5]
+     */
+    private fun computePaceOfAging(
+        window: List<HealthSnapshot>,
+        chronologicalAge: Double,
+        isMale: Boolean,
+        currentShift: Double
+    ): Double {
+        if (window.size < 2) return Evidence.PACE_STEADY
 
-        fun avgDelta(group: List<HealthSnapshot>): Double {
-            val d = mapOf(
-                "sleep_duration" to sleepDurationDelta(group.mapNotNull { it.sleepDurationHours }.averageOrNull()),
-                "sleep_consistency" to sleepConsistencyDelta(group.mapNotNull { it.sleepRegularityIndex }.averageOrNull()),
-                "steps" to stepsDelta(group.mapNotNull { it.stepsPerDay }.averageOrNull()),
-                "hr_zones_low" to hrZonesLowDelta(group.mapNotNull { it.hrZonesLowMinPerWeek }.averageOrNull()),
-                "hr_zones_high" to hrZonesHighDelta(group.mapNotNull { it.hrZonesHighMinPerWeek }.averageOrNull()),
-                "strength" to strengthDelta(group.mapNotNull { it.strengthMinPerWeek }.averageOrNull()),
-                "vo2max" to vo2MaxDelta(group.mapNotNull { it.vo2MaxMlKgMin }.averageOrNull(), group.mapNotNull { it.restingHrBpm }.averageOrNull()),
-                "resting_hr" to restingHrDelta(group.mapNotNull { it.restingHrBpm }.averageOrNull()),
-                "lean_mass" to leanMassDelta(group.mapNotNull { it.leanMassFraction }.averageOrNull())
-            )
-            return d.values.sumOf { it } / d.size.toDouble()
-        }
+        val recentDaysCount = min(window.size, Evidence.PACE_RECENT_DAYS)
+        val recentWindow = window.takeLast(recentDaysCount)
 
-        val firstDelta = avgDelta(first)
-        val secondDelta = avgDelta(second)
-        // Pace: how much faster/slower aging in second half vs first half, normalised to 1.0
-        return if (abs(firstDelta) < 0.001) 1.0
-        else (1.0 + secondDelta / (chronologicalAge + 0.001))
+        val recentSleepDuration = recentWindow.mapNotNull { it.sleepDurationHours }.averageOrNull()
+        val recentSRI = recentWindow.mapNotNull { it.sleepRegularityIndex }.averageOrNull()
+        val recentSteps = recentWindow.mapNotNull { it.stepsPerDay }.averageOrNull()
+        val recentZonesLow = recentWindow.mapNotNull { it.hrZonesLowMinPerWeek }.averageOrNull()
+        val recentZonesHigh = recentWindow.mapNotNull { it.hrZonesHighMinPerWeek }.averageOrNull()
+        val recentStrength = recentWindow.mapNotNull { it.strengthMinPerWeek }.averageOrNull()
+        val recentVo2 = recentWindow.mapNotNull { it.vo2MaxMlKgMin }.averageOrNull()
+        val recentRestingHr = recentWindow.mapNotNull { it.restingHrBpm }.averageOrNull()
+        val recentLeanMass = recentWindow.mapNotNull { it.leanMassFraction }.averageOrNull()
+
+        val lnHrSleepDuration = sleepDurationLnHr(recentSleepDuration)
+        val lnHrSleepConsistency = sleepConsistencyLnHr(recentSRI)
+        val lnHrSteps = stepsLnHr(recentSteps, chronologicalAge)
+        val lnHrZonesLow = hrZonesLowLnHr(recentZonesLow, chronologicalAge)
+        val lnHrZonesHigh = hrZonesHighLnHr(recentZonesHigh, chronologicalAge)
+        val lnHrStrength = strengthLnHr(recentStrength)
+        val lnHrVo2 = vo2MaxLnHr(recentVo2, restingHr = recentRestingHr, chronologicalAge = chronologicalAge, isMale = isMale)
+        val lnHrRestingHr = restingHrLnHr(recentRestingHr, isMale = isMale)
+        val lnHrLeanMass = leanMassLnHr(recentLeanMass, isMale = isMale)
+
+        val fitClust = combineCluster(listOf(lnHrVo2, lnHrRestingHr, lnHrLeanMass))
+        val actClust = combineCluster(listOf(lnHrSteps, lnHrZonesLow, lnHrZonesHigh, lnHrStrength))
+        val slpClust = combineCluster(listOf(lnHrSleepConsistency, lnHrSleepDuration))
+
+        val recentTotalLnHr = fitClust + actClust + slpClust
+        val recentShift = (Evidence.YEARS_PER_LN_HR * recentTotalLnHr).coerceIn(-Evidence.CLAMP_YEARS, Evidence.CLAMP_YEARS)
+
+        // Projected in 6 months (0.5 yr): chronological age + 0.5 + recentShift
+        // Pace = (projected - current) / 0.5 = (0.5 + recentShift - currentShift) / 0.5
+        val pace = Evidence.PACE_STEADY + (recentShift - currentShift) / Evidence.PACE_HORIZON_YEARS
+        return pace.coerceIn(Evidence.PACE_MIN, Evidence.PACE_MAX)
     }
 
-    private fun buildNotableEvents(deltas: Map<String, Double>): List<String> {
+    private fun buildNotableEvents(
+        window: List<HealthSnapshot>,
+        deltas: Map<String, Double>
+    ): List<String> {
         val events = mutableListOf<String>()
-        deltas.entries.sortedByDescending { abs(it.value) }.take(3).forEach { (key, delta) ->
-            val dir = if (delta > 0) "adding" else "saving"
-            val years = "%.1f".format(abs(delta))
-            events.add("$key is $dir $years years")
+
+        // Specific wearable health signals
+        val avgRhr = window.mapNotNull { it.restingHrBpm }.averageOrNull()
+        if (avgRhr != null && avgRhr > 70.0) {
+            events.add("Elevated resting HR (avg %.0f bpm)".format(avgRhr))
         }
+
+        val avgSri = window.mapNotNull { it.sleepRegularityIndex }.averageOrNull()
+        if (avgSri != null && avgSri < 65.0) {
+            events.add("Irregular sleep schedule (SRI %.0f)".format(avgSri))
+        }
+
+        // Top 3 metric contributions
+        deltas.entries.sortedByDescending { abs(it.value) }.take(3).forEach { (key, delta) ->
+            if (abs(delta) >= 0.1) {
+                val dir = if (delta > 0) "adding" else "saving"
+                val readableName = key.replace('_', ' ')
+                events.add("$readableName is $dir %.1f years".format(abs(delta)))
+            }
+        }
+
+        if (events.isEmpty()) {
+            events.add("All biometrics aligned with health targets")
+        }
+
         return events
+    }
+
+    private fun countPresentMetrics(snapshots: List<HealthSnapshot>): Int {
+        val hasSleepDur = snapshots.any { it.sleepDurationHours != null }
+        val hasSri = snapshots.any { it.sleepRegularityIndex != null }
+        val hasSteps = snapshots.any { it.stepsPerDay != null }
+        val hasZonesLow = snapshots.any { it.hrZonesLowMinPerWeek != null }
+        val hasZonesHigh = snapshots.any { it.hrZonesHighMinPerWeek != null }
+        val hasStrength = snapshots.any { it.strengthMinPerWeek != null }
+        val hasVo2OrRhr = snapshots.any { it.vo2MaxMlKgMin != null || it.restingHrBpm != null }
+        val hasRhr = snapshots.any { it.restingHrBpm != null }
+        val hasLean = snapshots.any { it.leanMassFraction != null }
+
+        return listOf(hasSleepDur, hasSri, hasSteps, hasZonesLow, hasZonesHigh, hasStrength, hasVo2OrRhr, hasRhr, hasLean).count { it }
     }
 
     private fun List<Double>.averageOrNull(): Double? = if (isEmpty()) null else average()

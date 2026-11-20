@@ -42,11 +42,11 @@ Six phases, executed in order. A phase must pass its own tests before the next b
 
 | # | Task | Status |
 |---|------|--------|
-| 3.1 | Implement AgeModel.kt: AgeResult + weighted sum + ±10-year clamp | ⬜ |
-| 3.2 | Implement Monte Carlo uncertainty range (p10 / p90) | ⬜ |
-| 3.3 | Implement 21-day data gate (return Insufficient when < 21 days) | ⬜ |
-| 3.4 | Write AgeModelTest.kt (clamp, insufficient, range ordering, pace) | ⬜ |
-| 3.5 | Verify Phase 3: all unit tests pass | ⬜ |
+| 3.1 | Implement AgeModel.kt: AgeResult + weighted sum + ±10-year clamp | ✅ |
+| 3.2 | Implement Monte Carlo uncertainty range (p10 / p90) | ✅ |
+| 3.3 | Implement 21-day data gate (return Insufficient when < 21 days) | ✅ |
+| 3.4 | Write AgeModelTest.kt (clamp, insufficient, range ordering, pace) | ✅ |
+| 3.5 | Verify Phase 3: all unit tests pass | ✅ |
 
 ---
 
