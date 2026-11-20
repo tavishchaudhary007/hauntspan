@@ -141,7 +141,8 @@ fun HouseScreen(
                     InsufficientCard(
                         result = result,
                         chronologicalAge = state.chronologicalAge,
-                        onEditAge = { viewModel.openAgeEditDialog() }
+                        onEditAge = { viewModel.openAgeEditDialog() },
+                        onConsultGhost = { viewModel.fetchGhostDoctor() }
                     )
                 }
 
@@ -247,7 +248,8 @@ fun HouseScreen(
 private fun InsufficientCard(
     result: AgeResult.Insufficient,
     chronologicalAge: Double,
-    onEditAge: () -> Unit
+    onEditAge: () -> Unit,
+    onConsultGhost: () -> Unit = {}
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
@@ -291,6 +293,24 @@ private fun InsufficientCard(
             )
 
             Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onConsultGhost,
+                colors = ButtonDefaults.buttonColors(containerColor = HauntedDarkGray),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberAccent.copy(alpha = 0.4f), RoundedCornerShape(8.dp)),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberAccent)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Consult the Ghost Doctor",
+                    color = GhostWhite,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
@@ -537,7 +557,12 @@ private fun GhostDoctorBubble(message: String, onDismiss: () -> Unit) {
                 .border(1.dp, AmberAccent.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
                 .clickable(enabled = false) {} // consume click
         ) {
-            Column(Modifier.padding(20.dp)) {
+            Column(
+                Modifier
+                    .padding(20.dp)
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("👻", fontSize = 24.sp)
                     Spacer(Modifier.width(8.dp))

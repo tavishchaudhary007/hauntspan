@@ -23,6 +23,23 @@ class GhostDoctorClientTest {
 
         val narration = client.fetchNarration(mockComputed)
         assertNotNull(narration)
-        assertTrue(narration!!.contains("ghost-doctor"))
+        assertTrue(narration.contains("Ghost Doctor", ignoreCase = true))
+        assertTrue(narration.contains("35.0"))
+        assertTrue(narration.contains("33.0–37.0"))
+        assertTrue(narration.contains("1.00×"))
+    }
+
+    @Test
+    fun `when insufficient data, returns helpful calibration message`() {
+        val client = GhostDoctorClient(OkHttpClient())
+        val insufficient = AgeResult.Insufficient(
+            daysAvailable = 14,
+            message = "Calibrating manor"
+        )
+
+        val narration = client.fetchNarrationForInsufficient(insufficient)
+        assertNotNull(narration)
+        assertTrue(narration.contains("14 of 21"))
+        assertTrue(narration.contains("Ghost Doctor", ignoreCase = true))
     }
 }

@@ -71,6 +71,10 @@ android {
         checkReleaseBuilds = false
         disable += listOf("GradleDependency", "AndroidGradlePluginVersion")
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

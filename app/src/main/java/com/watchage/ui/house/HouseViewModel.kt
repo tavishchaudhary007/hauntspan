@@ -121,11 +121,14 @@ class HouseViewModel @Inject constructor(
     }
 
     fun fetchGhostDoctor() {
-        val computed = _uiState.value.ageResult as? AgeResult.Computed ?: return
+        val result = _uiState.value.ageResult ?: return
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoadingGhost = true)
             val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                ghostDoctorClient.fetchNarration(computed)
+                when (result) {
+                    is AgeResult.Computed -> ghostDoctorClient.fetchNarration(result)
+                    is AgeResult.Insufficient -> ghostDoctorClient.fetchNarrationForInsufficient(result)
+                }
             }
             _uiState.value = _uiState.value.copy(ghostDoctorMessage = msg, isLoadingGhost = false)
         }
