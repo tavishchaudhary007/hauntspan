@@ -1,0 +1,107 @@
+{
+  "frame": [
+    1440,
+    1500
+  ],
+  "hazeScale": 0.5,
+  "lampLeft": [
+    31.02249652147293,
+    41.80231690406799
+  ],
+  "lampRight": [
+    1408.9775276184082,
+    41.80231690406799
+  ],
+  "aim": [
+    720.0,
+    911.4178419113159
+  ],
+  "plinth": {
+    "cx": 720.0,
+    "cy": 1134.7692981362343,
+    "rx": 483.22988748550415,
+    "ry": 97.38897532224655
+  },
+  "crops": {
+    "l": [
+      208,
+      448,
+      768,
+      1408
+    ],
+    "r": [
+      672,
+      448,
+      1232,
+      1408
+    ]
+  },
+  "overlap": 96,
+  "files": [
+    "base_L.webp",
+    "base_R.webp",
+    "crop_l_0_L.webp",
+    "crop_l_0_R.webp",
+    "crop_l_1_L.webp",
+    "crop_l_1_R.webp",
+    "crop_l_2_L.webp",
+    "crop_l_2_R.webp",
+    "crop_l_3_L.webp",
+    "crop_l_3_R.webp",
+    "crop_l_4_L.webp",
+    "crop_l_4_R.webp",
+    "crop_l_5_L.webp",
+    "crop_l_5_R.webp",
+    "crop_l_6_L.webp",
+    "crop_l_6_R.webp",
+    "crop_l_7_L.webp",
+    "crop_l_7_R.webp",
+    "crop_l_8_L.webp",
+    "crop_l_8_R.webp",
+    "crop_l_9_L.webp",
+    "crop_l_9_R.webp",
+    "crop_r_0_L.webp",
+    "crop_r_0_R.webp",
+    "crop_r_1_L.webp",
+    "crop_r_1_R.webp",
+    "crop_r_2_L.webp",
+    "crop_r_2_R.webp",
+    "crop_r_3_L.webp",
+    "crop_r_3_R.webp",
+    "crop_r_4_L.webp",
+    "crop_r_4_R.webp",
+    "crop_r_5_L.webp",
+    "crop_r_5_R.webp",
+    "crop_r_6_L.webp",
+    "crop_r_6_R.webp",
+    "crop_r_7_L.webp",
+    "crop_r_7_R.webp",
+    "crop_r_8_L.webp",
+    "crop_r_8_R.webp",
+    "crop_r_9_L.webp",
+    "crop_r_9_R.webp",
+    "haze_L.webp",
+    "haze_R.webp",
+    "mask_l_0.webp",
+    "mask_l_1.webp",
+    "mask_l_2.webp",
+    "mask_l_3.webp",
+    "mask_l_4.webp",
+    "mask_l_5.webp",
+    "mask_l_6.webp",
+    "mask_l_7.webp",
+    "mask_l_8.webp",
+    "mask_l_9.webp",
+    "mask_r_0.webp",
+    "mask_r_1.webp",
+    "mask_r_2.webp",
+    "mask_r_3.webp",
+    "mask_r_4.webp",
+    "mask_r_5.webp",
+    "mask_r_6.webp",
+    "mask_r_7.webp",
+    "mask_r_8.webp",
+    "mask_r_9.webp"
+  ],
+  "blackThreshold": 2
+}
