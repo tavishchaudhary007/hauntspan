@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.lifecycleScope
 import com.watchage.data.HealthRepository
 import com.watchage.data.health.PermissionManager
+import com.watchage.ui.AppControls
 import com.watchage.ui.theme.AmberAccent
 import com.watchage.ui.theme.HauntedBlack
 import com.watchage.ui.theme.HauntedDarkGray
@@ -42,7 +44,10 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // Translucent system navigation bar (3-button scrim; gesture bar is transparent)
+        enableEdgeToEdge(
+            navigationBarStyle = SystemBarStyle.dark(0x99000000.toInt())
+        )
         super.onCreate(savedInstanceState)
 
         lifecycleScope.launch {
@@ -61,54 +66,27 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(permissionState) {
                     if (permissionState == PermissionManager.State.CONNECTED && !isDemoMode) {
                         isSyncing = true
-                        runCatching { repository.syncFromHealth(60) }
+                        runCatching { repository.syncFromHealth(com.watchage.Evidence.TRENDS_MAX_DAYS) }
                         isSyncing = false
                     }
                 }
 
                 WatchAgeNavGraph(
-                    isDemoMode = isDemoMode,
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                if (isDemoMode) {
-                                    Text("DEMO MODE", color = AmberAccent, style = MaterialTheme.typography.titleMedium)
-                                } else {
-                                    Text("Watch Age", color = AmberAccent, style = MaterialTheme.typography.titleMedium)
+                    controls = AppControls(
+                        isDemoMode = isDemoMode,
+                        watchConnected = permissionState == PermissionManager.State.CONNECTED,
+                        onGrantAccess = {
+                            scope.launch { permissionManager.requestPermissions(this@MainActivity) }
+                        },
+                        onSetDemoMode = { enabled ->
+                            scope.launch {
+                                dataStore.updateData { prefs ->
+                                    prefs.toMutablePreferences().also { it[DEMO_MODE_KEY] = enabled }
                                 }
-                            },
-                            actions = {
-                                if (!isDemoMode && permissionState == PermissionManager.State.PERMISSION_REQUIRED) {
-                                    TextButton(onClick = {
-                                        scope.launch {
-                                            permissionManager.requestPermissions(this@MainActivity)
-                                        }
-                                    }) {
-                                        Text("Grant Access", color = AmberAccent)
-                                    }
-                                }
-
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Demo", color = if (isDemoMode) AmberAccent else Color.Gray)
-                                    Spacer(Modifier.width(4.dp))
-                                    Switch(
-                                        checked = isDemoMode,
-                                        onCheckedChange = { enabled ->
-                                            scope.launch {
-                                                dataStore.updateData { prefs ->
-                                                    prefs.toMutablePreferences().also { it[DEMO_MODE_KEY] = enabled }
-                                                }
-                                            }
-                                        },
-                                        colors = SwitchDefaults.colors(checkedThumbColor = AmberAccent)
-                                    )
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = HauntedDarkGray
-                            )
-                        )
-                    }
+                            }
+                        },
+                        versionName = BuildConfig.VERSION_NAME
+                    )
                 )
             }
         }

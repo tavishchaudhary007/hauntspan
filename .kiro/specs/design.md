@@ -1,4 +1,4 @@
-# Watch Age — Architecture & Design
+# Hauntspan — Architecture & Design
 
 > Kiroween 2026 · Frankenstein Category
 
@@ -38,7 +38,7 @@ Screen       (pure       Carlo       Gemini)     House)      tests,
 ### Phase 4 · Ghost Doctor Backend
 - AWS Lambda (`lambda/ghost_doctor/`) — Python or Node.js.
 - Accepts POST `{ age, range, pace, perMetricYears, notableEvents }`.
-- Calls `gemini-2.0-flash` (fallback: `gemini-1.5-flash`); API key in Lambda env var only.
+- Calls `gemini-3.5-flash`; API key in Lambda env var only.
 - Returns `{ message: string }` (creepy ghost-doctor narration ≤ 300 words).
 - API Gateway HTTP endpoint URL injected into app as `BuildConfig.GHOST_DOCTOR_URL`.
 - App fires request at most once per week via WorkManager.

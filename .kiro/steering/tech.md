@@ -1,4 +1,4 @@
-# Tech Steering — Watch Age
+# Tech Steering — Hauntspan
 
 ## Language & Runtime
 - **Kotlin** only — no Java source files in `app/src/main`
@@ -27,7 +27,7 @@
 
 ## Backend
 - **One AWS Lambda** (Python 3.12 or Node.js 20) holds the Gemini API key
-- Lambda calls `gemini-2.0-flash` (or `gemini-1.5-flash` as fallback)
+- Lambda calls `gemini-3.5-flash`
 - App sends only a small summary JSON — never raw health data
 - Lambda endpoint URL stored in `BuildConfig` via `local.properties` — **never hardcoded**
 - Gemini API key lives only in Lambda environment variables — **never in the app**

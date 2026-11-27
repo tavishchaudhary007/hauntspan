@@ -1,4 +1,4 @@
-# Structure Steering — Watch Age
+# Structure Steering — Hauntspan
 
 ## Module Layout
 

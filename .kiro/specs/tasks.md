@@ -1,4 +1,4 @@
-# Watch Age — Task Checklist
+# Hauntspan — Task Checklist
 
 Six phases, executed in order. A phase must pass its own tests before the next begins.
 
@@ -54,7 +54,7 @@ Six phases, executed in order. A phase must pass its own tests before the next b
 
 | # | Task | Status |
 |---|------|--------|
-| 4.1 | Create Lambda handler (index.py, Python 3.12): read GEMINI_API_KEY from env, call gemini-2.0-flash (fallback: gemini-1.5-flash), return ghost-doctor narration | ✅ |
+| 4.1 | Create Lambda handler (index.py, Python 3.12): read GEMINI_API_KEY from env, call gemini-3.5-flash, return ghost-doctor narration | ✅ |
 | 4.2 | Create SAM template (template.yaml) for Lambda + HTTP endpoint | ✅ |
 | 4.3 | Implement GhostDoctorClient.kt (OkHttp POST to BuildConfig.GHOST_DOCTOR_URL) | ✅ |
 | 4.4 | Store Lambda URL in local.properties; expose via BuildConfig | ✅ |

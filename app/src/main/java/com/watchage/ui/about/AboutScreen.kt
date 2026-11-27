@@ -1,164 +1,181 @@
 package com.watchage.ui.about
 
+import com.watchage.ui.components.LocalBottomBarPadding
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.watchage.Evidence
-import com.watchage.ui.theme.*
+import com.watchage.ui.AppControls
+import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.rayBackdrop
+import com.watchage.ui.portrait.PortraitSettings
+import com.watchage.ui.theme.Premium
+import com.watchage.ui.theme.PremiumType
 
+private val SOURCES = listOf(
+    "Kodama 2009, JAMA: fitness and mortality",
+    "Mandsager 2018, JAMA Network Open: fitness groups",
+    "Zhang 2016, CMAJ: resting heart rate",
+    "Paluch 2022, Lancet Public Health: daily steps",
+    "Lee 2022, Circulation: moderate and vigorous activity",
+    "Momma 2022, British Journal of Sports Medicine: muscle-strengthening",
+    "Windred 2024, SLEEP: Sleep Regularity Index",
+    "Cappuccio 2010, SLEEP: sleep duration",
+    "Jayedi 2022, International Journal of Obesity: body fat",
+    "Jurca 2005, American Journal of Preventive Medicine: estimating fitness without a run",
+    "Tanaka 2001, JACC: maximum heart rate",
+    "WHOOP Healthspan white paper, September 2025: the targets-based approach (method only)"
+)
+
+/** Third-party pieces shipped in the app, with their licences. */
+private val LICENCES = listOf(
+    "Haze 0.7.3 by Chris Banes (frosted glass navigation bar)" to "Apache License 2.0",
+    "Inter by The Inter Project Authors (the stage digits, baked in Blender)" to "SIL Open Font License 1.1",
+    "Android Jetpack: Compose, Room, WorkManager, Hilt, DataStore" to "Apache License 2.0",
+    "OkHttp, Retrofit, Gson" to "Apache License 2.0",
+    "Samsung Health Data SDK 1.1.0" to "Samsung Health SDK licence agreement"
+)
+
+/** Calm, settings-page style. Plain words, no clutter. */
 @Composable
-fun AboutScreen() {
+fun AboutScreen(controls: AppControls, onOpenProbe: () -> Unit = {}) {
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .background(HauntedBlack)
-            .padding(16.dp)
+            .background(Premium.Void)
+            // Light-ray backdrop (spec ray-backdrop), before the scroll so it stays fixed.
+            .rayBackdrop()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            // Room for the floating glass bar
+            .padding(LocalBottomBarPadding.current),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            "ℹ️ About Watch Age",
-            style = MaterialTheme.typography.headlineMedium.copy(color = AmberAccent, fontWeight = FontWeight.Bold)
-        )
-        Text(
-            "Evidence-based mortality risk aggregation for Samsung Galaxy Watch",
-            color = MutedWhite,
-            fontSize = 12.sp
-        )
-        Spacer(Modifier.height(16.dp))
+        Text("About", style = PremiumType.Title)
 
-        Section("Core Philosophy: Health Targets, Not Averages") {
-            Text(
-                "Following the WHOOP biological age method, Watch Age anchors every metric on healthy, health-optimized targets rather than population averages. " +
-                "Meeting every target yields an age shift of exactly 0. Better habits subtract years; deficiencies add years.",
-                color = GhostWhite,
-                fontSize = 13.sp,
-                lineHeight = 18.sp
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Section("Nine Evidence-Based Metrics") {
-            listOf(
-                "❤️ Cardiorespiratory Fitness (VO2max)" to
-                    "Kodama et al. 2009 JAMA (33 studies, 102k people): each +1 MET (+3.5 mL/kg/min) confers RR 0.87 (0.84–0.90). Target is 40–46 mL/kg/min for young adults, declining ~2 mL/kg/min per 5 years. If no outdoor runs exist in 60 days, estimated via Jurca 2005 non-exercise model at 0.5× weight.",
-                "🩺 Sleeping Resting Heart Rate" to
-                    "Zhang et al. 2016 CMAJ (46 cohorts, 1.25M people): each +10 bpm above target confers RR 1.09 (1.07–1.12). Lowest rolling 5-minute mean during sleep. Target: 60 bpm (male), 64 bpm (female). Lower subtracts years.",
-                "⚖️ Lean Body Mass %" to
-                    "Jayedi et al. 2022 Int J Obes: HR +11% per +10% body fat. Target is ≥80% lean mass for males, ≥67% for females. Missing data carries 0 penalty.",
-                "👟 Daily Steps" to
-                    "Paluch et al. 2022 Lancet Public Health (15 cohorts, 47k people) & del Pozo Cruz 2022: ~8.5% lower mortality hazard per +1,000 steps up to a 10,000 plateau. Target: 8,000 steps/day (<60) or 5,600 (60+).",
-                "🫁 Moderate Aerobic Activity (HR Zones 1–3)" to
-                    "Lee et al. 2022 Circulation (116k adults): dose-response curve from 40–59% HRR in logged workouts. Target: ≥100 min/week (<60) or ≥75 min/week (60+). Benefit scales up to 600 min/week.",
-                "🔥 Vigorous Aerobic Activity (HR Zones 4–5)" to
-                    "Lee et al. 2022 Circulation: ≥60% HRR workouts provide double the potency of moderate exercise. Target: ≥10 min/week (<60) or ≥7.5 min/week (60+). Capped at 300 min/week.",
-                "💪 Muscle Strengthening" to
-                    "Momma et al. 2022 Br J Sports Med (16 cohorts): reward-only metric. Logging ≥40 min/week of resistance, bodyweight, or circuit workouts subtracts ~1.9 years (RR 0.83). 0 min = 0 penalty.",
-                "🌙 Sleep Regularity Index (SRI)" to
-                    "Windred et al. 2024 SLEEP (61k UK Biobank participants) & Phillips 2017: +1 SD (10.7 points) sleep regularity confers 18.7% lower hazard (HR 0.813). Target SRI is 70.",
-                "🛏 Sleep Duration" to
-                    "Cappuccio et al. 2010 SLEEP (16 studies, 1.38M people): short sleep (<7h) adds risk (up to RR 1.12 at ≤5h). Target: 7–9 hours. Long sleep (>9h) is not penalized."
-            ).forEach { (title, desc) ->
-                MetricRow(title, desc)
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Section("Cluster Correlation Correction") {
-            Text(
-                "Because fitness habits overlap (fit people walk more and have lower RHR), summing independent studies overcounts risk. " +
-                "Metrics are grouped into 3 clusters:\n" +
-                "  • Fitness: VO2max, Resting HR, Lean Mass\n" +
-                "  • Activity: Steps, Moderate Cardio, Vigorous Cardio, Strength\n" +
-                "  • Sleep: Sleep Regularity, Sleep Duration\n\n" +
-                "Within each cluster, metrics are sorted by |ln(HR)|. The cluster total equals the largest hazard plus 50% of the rest. Cluster totals are then summed.",
-                color = GhostWhite, fontSize = 13.sp, lineHeight = 18.sp
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Section("Gompertz-WHOOP Age Conversion") {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-            ) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(
-                        "years = 10.0 × ln(HR_total)\nbiological_age = chronological_age + clamp(years, -10, +10)",
-                        color = AmberLight,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                        fontSize = 12.sp
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("SETTINGS", style = PremiumType.Section)
+            Spacer(Modifier.height(8.dp))
+            SettingRow("Demo mode", "Sample data, no watch needed.") {
+                Switch(
+                    checked = controls.isDemoMode,
+                    onCheckedChange = controls.onSetDemoMode,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Premium.Void,
+                        checkedTrackColor = Premium.Lamp,
+                        uncheckedThumbColor = Premium.TextSecondary,
+                        uncheckedTrackColor = Premium.CardEdge
                     )
+                )
+            }
+            SettingRow(
+                "Watch access",
+                if (controls.watchConnected) "Connected through Samsung Health." else "Not connected yet."
+            ) {
+                if (!controls.watchConnected) {
+                    TextButton(onClick = controls.onGrantAccess) { Text("Grant Access", color = Premium.Lamp) }
                 }
             }
-            Text(
-                "Mortality risk rises ~10% per year of age in adult humans. The final age shift is clamped to ±10 years.",
-                color = MutedWhite, fontSize = 12.sp
-            )
+            SettingRow("Sensor probe", "Raw readings and a JSON export, for checking the data.") {
+                TextButton(onClick = onOpenProbe) { Text("Open", color = Premium.Lamp) }
+            }
+            SettingRow("Version", controls.versionName.ifEmpty { "\u2014" }) {}
         }
 
-        Spacer(Modifier.height(16.dp))
-        Section("Monte Carlo Uncertainty (1,000 Draws)") {
-            Text(
-                "Single numbers are misleading. We perform 1,000 Monte Carlo draws sampling each study's published 95% confidence interval log-normally, " +
-                "combined with sensor noise (VO2max SD = 5.0 mL/kg/min). The 10th to 90th percentiles define your likely age range.",
-                color = GhostWhite, fontSize = 13.sp, lineHeight = 18.sp
-            )
-        }
+        PortraitSettings()
 
-        Spacer(Modifier.height(16.dp))
-        Section("Data Gate & Calibration") {
-            Text(
-                "• Calibrating: Requires ≥21 valid days (out of 31) and at least 4 metrics before unlocking.\n" +
-                "• Full Calibration: Achieved after 90 days of continuous recording.\n" +
-                "• Pace of Aging: Compares your last-30-day projection held for 6 months against your baseline. 1.0× is steady; <1.0× is decelerating aging.",
-                color = GhostWhite, fontSize = 13.sp, lineHeight = 18.sp
-            )
-        }
+        Block(
+            "WHAT HAUNTSPAN IS",
+            "Hauntspan turns the sleep, heart rate, steps and workouts your Galaxy Watch records into one " +
+                "number: an equivalent age. It is shown as a haunted house. Each habit is a room."
+        )
+        Block(
+            "HOW THE AGE IS WORKED OUT",
+            "Nine habits are each compared with a health target, such as 7 to 9 hours of sleep or 8,000 steps a day. " +
+                "Meeting a target adds nothing. Falling short adds years. Beating it takes years off. " +
+                "The size of each step comes from large studies of how these habits relate to long-term health risk. " +
+                "Habits that overlap, like fitness and resting heart rate, are counted at half weight, so nothing is counted twice. " +
+                "The total is limited to ten years either way. " +
+                "The likely range comes from 1,000 simulated recalculations that allow for study uncertainty and sensor error. " +
+                "The first age appears after ${Evidence.MIN_DATA_DAYS} days of data, and it counts as fully calibrated after 90."
+        )
+        Block(
+            "NOT A MEDICAL TEST",
+            "This is an estimate of the risk profile your habits would carry. It is not a diagnosis and it is not your " +
+                "biological age. For anything about your health, see a doctor."
+        )
+        Block(
+            "FOR YOUNGER PEOPLE",
+            "Most of the research comes from middle-aged and older adults. For people under 30 the number is rough. " +
+                "Read it as the profile your habits would carry later, not as your biology today."
+        )
+        Block(
+            "WHAT LEAVES THIS PHONE",
+            "Your raw sleep, heart rate and workout data stay on this phone. Only summary numbers are sent to the ghost doctor: " +
+                "your age, its range, your pace, the years from each habit, a few notable events, and the question you type in the chat. " +
+                "They go through a small server that holds the key, so the key is never in the app."
+        )
+        Block(
+            "DEMO DATA",
+            "Demo mode uses sample data. The older days in it are synthetic."
+        )
 
-        Spacer(Modifier.height(16.dp))
-        Card(
-            colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp)) {
-                Text("⚠️ Important Caveat for Younger Adults", color = AmberAccent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Epidemiological hazard ratios derive mostly from middle-aged and older cohorts, where Gompertz exponential mortality holds. " +
-                    "For adults under ~30, read this number as 'the long-term risk profile your current habits carry', not literal biological degradation.",
-                    color = GhostWhite, fontSize = 12.sp, lineHeight = 17.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Watch Age is designed for wellness self-reflection and entertainment. It is not medical software and does not provide diagnosis.",
-                    color = DangerRedLight, fontSize = 11.sp
-                )
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("SOURCES", style = PremiumType.Section)
+            Spacer(Modifier.height(8.dp))
+            SOURCES.forEach {
+                Text(it, style = PremiumType.Body, modifier = Modifier.padding(bottom = 6.dp))
             }
         }
-        Spacer(Modifier.height(24.dp))
+
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("OPEN-SOURCE LICENCES", style = PremiumType.Section)
+            Spacer(Modifier.height(8.dp))
+            LICENCES.forEach { (name, licence) ->
+                Text(name, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+                Text(licence, style = PremiumType.Small, modifier = Modifier.padding(bottom = 8.dp))
+            }
+        }
     }
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Text(title, color = AmberAccent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-    Spacer(Modifier.height(6.dp))
-    Column { content() }
+private fun Block(title: String, body: String) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Text(title, style = PremiumType.Section)
+        Spacer(Modifier.height(6.dp))
+        Text(body, style = PremiumType.Body)
+    }
 }
 
 @Composable
-private fun MetricRow(title: String, description: String) {
-    Column(modifier = Modifier.padding(vertical = 5.dp)) {
-        Text(title, color = GhostWhite, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-        Text(description, color = MutedWhite, fontSize = 12.sp, lineHeight = 16.sp)
+private fun SettingRow(title: String, subtitle: String, trailing: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+            Text(subtitle, style = PremiumType.Small)
+        }
+        trailing()
     }
 }

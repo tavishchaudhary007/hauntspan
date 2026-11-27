@@ -1,4 +1,4 @@
-# Product Steering — Watch Age
+# Product Steering — Hauntspan
 
 ## Goal
 Build an Android app that reads Galaxy Watch health data via Samsung Health, computes a biological "real age" from nine WHOOP-derived metrics, and presents the result as an animated haunted house with an LLM ghost-doctor narrator.

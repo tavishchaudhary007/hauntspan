@@ -1,77 +1,153 @@
 package com.watchage.ui.trends
 
+import com.watchage.ui.components.LocalBottomBarPadding
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.watchage.ui.theme.*
+import com.watchage.Evidence
+import com.watchage.engine.MetricKeys
+import com.watchage.engine.MetricSeriesBuilder
+import com.watchage.engine.NightSignals
+import com.watchage.ui.components.AgeBandChart
+import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.MetricCatalog
+import com.watchage.ui.components.MetricLineChart
+import com.watchage.ui.components.NightMarkerStrip
+import com.watchage.ui.components.PaceGauge
+import com.watchage.ui.components.rayBackdrop
+import com.watchage.ui.theme.Premium
+import com.watchage.ui.theme.PremiumType
 
+private val RANGES = listOf(7, 30, 90)
+
+/** Age over time with its range, the pace dial, and a chart per metric with ghost and flicker nights marked. */
 @Composable
 fun TrendsScreen(viewModel: TrendsViewModel = hiltViewModel()) {
-    val points by viewModel.trendPoints.collectAsState()
+    val ui by viewModel.ui.collectAsState()
+    var metricKey by remember { mutableStateOf(MetricKeys.SLEEP_DURATION) }
+    var days by remember { mutableIntStateOf(RANGES[1]) }
 
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .background(HauntedBlack)
-            .padding(16.dp)
+            .background(Premium.Void)
+            // Light-ray backdrop (spec ray-backdrop), before the scroll so it stays fixed.
+            .rayBackdrop()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            // Room for the floating glass bar
+            .padding(LocalBottomBarPadding.current),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("📈 Trends", style = MaterialTheme.typography.headlineMedium.copy(color = AmberAccent, fontWeight = FontWeight.Bold))
-        Spacer(Modifier.height(16.dp))
+        Text("Trends", style = PremiumType.Title)
 
-        if (points.isEmpty()) {
-            Text("No trend data yet.", color = MutedWhite)
-        } else {
-            Text("Biological Age Over Time", color = MutedWhite, fontSize = 14.sp)
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("EQUIVALENT AGE", style = PremiumType.Section)
             Spacer(Modifier.height(8.dp))
-            SimpleLineChart(
-                values = points.mapNotNull { it.weeklyAge },
-                lineColor = AmberAccent,
-                modifier = Modifier.fillMaxWidth().height(160.dp)
+            if (ui.agePoints.count { it.age != null } >= 2) {
+                AgeBandChart(ui.agePoints)
+                Spacer(Modifier.height(8.dp))
+                Text("Line: your age each day. Soft band: the likely range.", style = PremiumType.Small)
+            } else {
+                Text(
+                    "The line starts after ${Evidence.MIN_DATA_DAYS} days of data.",
+                    style = PremiumType.Body
+                )
+            }
+        }
+
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("PACE OF AGEING", style = PremiumType.Section)
+            PaceGauge(ui.pace)
+            Text(
+                "Above 1.0 means your habits age you faster than the calendar. Below 1.0 means slower.",
+                style = PremiumType.Small
+            )
+        }
+
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("METRIC HISTORY", style = PremiumType.Section)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricCatalog.all.forEach { info ->
+                    SelectChip(info.name, metricKey == info.key) { metricKey = info.key }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RANGES.forEach { r -> SelectChip("$r days", days == r) { days = r } }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            val info = MetricCatalog.of(metricKey)
+            val series = remember(ui.snapshots, metricKey, days) { MetricSeriesBuilder.series(metricKey, ui.snapshots, days) }
+            if (info != null && series.hasData) {
+                MetricLineChart(
+                    points = series.points,
+                    sparse = series.sparse,
+                    target = info.target(ui.age),
+                    color = Premium.Lamp,
+                    format = { info.format(it) }
+                )
+            } else {
+                Text(
+                    "Not enough history yet for this metric. It fills in as the watch syncs.",
+                    style = PremiumType.Body
+                )
+            }
+
+            // Nights with flickering lights or ghosts, lined up under the chart.
+            val window = remember(ui.snapshots, days) { ui.snapshots.takeLast(days) }
+            val dates = remember(window) { window.map { java.time.LocalDate.parse(it.date) } }
+            val flicker = remember(window) { window.filter { NightSignals.isBadSleep(it) }.map { java.time.LocalDate.parse(it.date) }.toSet() }
+            val ghosts = remember(window) { window.filter { NightSignals.isGhostNight(it) }.map { java.time.LocalDate.parse(it.date) }.toSet() }
+            Spacer(Modifier.height(6.dp))
+            NightMarkerStrip(dates, flicker, ghosts)
+            Text(
+                "Amber bulb: a night with flickering lights (bad sleep). Pale ghost: a night with ghosts " +
+                    "(heart-rate spikes or a high sleeping heart rate). Ghost nights are only stored for recent nights.",
+                style = PremiumType.Small
             )
         }
     }
 }
 
 @Composable
-fun SimpleLineChart(
-    values: List<Double>,
-    lineColor: Color,
-    modifier: Modifier = Modifier
-) {
-    if (values.size < 2) {
-        Box(modifier.background(HauntedDarkGray), contentAlignment = Alignment.Center) {
-            Text("Collecting data…", color = MutedWhite, fontSize = 12.sp)
-        }
-        return
-    }
-    val min = values.min()
-    val max = values.max().coerceAtLeast(min + 0.1)
-
-    androidx.compose.foundation.Canvas(modifier = modifier.background(HauntedDarkGray)) {
-        val w = size.width
-        val h = size.height
-        val step = w / (values.size - 1)
-
-        val pts = values.mapIndexed { i, v ->
-            Offset(i * step, h - ((v - min) / (max - min) * h).toFloat())
-        }
-
-        for (i in 0 until pts.size - 1) {
-            drawLine(lineColor, pts[i], pts[i + 1], strokeWidth = 3f)
-        }
-        pts.forEach { p -> drawCircle(lineColor, radius = 5f, center = p) }
-    }
+private fun SelectChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        text,
+        style = PremiumType.Small.copy(color = if (selected) Premium.Void else Premium.TextSecondary),
+        modifier = Modifier
+            .clip(shape)
+            .background(if (selected) Premium.Lamp else Premium.Card)
+            .border(1.dp, if (selected) Premium.Lamp else Premium.CardEdge, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    )
 }

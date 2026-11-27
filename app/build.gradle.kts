@@ -28,11 +28,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
 
-        // Ghost Doctor Lambda endpoint — set GHOST_DOCTOR_URL in local.properties
+        // Ghost Doctor Cloudflare Worker (spec ghost-doctor-worker): URL and app token from
+        // local.properties, which is not in git. See local.properties.example.
         buildConfigField(
             "String",
             "GHOST_DOCTOR_URL",
             "\"${localProps.getProperty("GHOST_DOCTOR_URL", "")}\""
+        )
+        buildConfigField(
+            "String",
+            "GHOST_DOCTOR_TOKEN",
+            "\"${localProps.getProperty("GHOST_DOCTOR_TOKEN", "")}\""
         )
     }
 
@@ -66,6 +72,9 @@ android {
 
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 
+    // The phone and the watch share the summary format (spec .kiro/specs/wear).
+    sourceSets["main"].java.srcDir("../shared/src")
+
     lint {
         abortOnError = true
         checkReleaseBuilds = false
@@ -75,6 +84,11 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+ksp {
+    // Room schema export: needed for AutoMigration (schemas/ is committed)
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -116,10 +130,18 @@ dependencies {
 
     // OkHttp 4.12.x
     implementation(libs.okhttp)
+    // Backdrop blur for the glass navigation bar (real blur on Android 12+, frosted tint before that)
+    implementation(libs.haze)
     implementation(libs.okhttp.logging)
 
     // Kotlin Coroutines 1.8.x
     implementation(libs.kotlinx.coroutines.android)
+
+    // Wearable Data Layer: sync the summary and pumpkin image to the watch
+    implementation(libs.play.services.wearable)
+    implementation(libs.kotlinx.coroutines.play.services)
+    // The Portrait's person cutout (spec portrait PR-13): bundled, on-device, no download.
+    implementation(libs.mlkit.segmentation.selfie)
 
     // DataStore (Demo Mode preference)
     implementation(libs.datastore.preferences)

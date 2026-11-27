@@ -3,7 +3,7 @@ package com.watchage.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Haunted house dark palette
-val HauntedBlack = Color(0xFF0A0A0F)
+val HauntedBlack = Color(0xFF000000)
 val HauntedDarkGray = Color(0xFF1A1A24)
 val HauntedGray = Color(0xFF2D2D3D)
 val MutedGreen = Color(0xFF4A7C59)

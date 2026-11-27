@@ -1,4 +1,4 @@
-# Watch Age — Acceptance Criteria
+# Hauntspan — Acceptance Criteria
 
 > Source: SPEC.pdf (Kiroween 2026, Frankenstein Category). Section 8 overrides all earlier sections on conflict.
 
@@ -64,7 +64,7 @@
 
 - [ ] AWS Lambda exists at a known HTTP API Gateway endpoint.
 - [ ] Lambda accepts POST `{ age, range, pace, perMetricYears, notableEvents }`.
-- [ ] Lambda calls `gemini-2.0-flash` (fallback: `gemini-1.5-flash`); Gemini API key is **only** in the Lambda environment variable, never in the app.
+- [ ] Lambda calls `gemini-3.5-flash`; Gemini API key is **only** in the Lambda environment variable, never in the app.
 - [ ] Lambda returns a JSON object `{ message: string }`.
 - [ ] Lambda response is a creepy ghost-doctor narration ≤ 300 words.
 - [ ] App sends the payload at most once per week (WorkManager one-time request, tagged).

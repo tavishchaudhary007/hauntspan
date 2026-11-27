@@ -1,142 +1,189 @@
 package com.watchage.ui.breakdown
 
+import com.watchage.ui.components.LocalBottomBarPadding
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.watchage.Evidence
 import com.watchage.engine.AgeResult
-import com.watchage.ui.theme.*
-import kotlin.math.abs
+import com.watchage.engine.MetricSeriesBuilder
+import com.watchage.engine.MetricValue
+import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.MetricCatalog
+import com.watchage.ui.components.MetricInfo
+import com.watchage.ui.components.StateChip
+import com.watchage.ui.components.TagChip
+import com.watchage.ui.components.formatYears
+import com.watchage.ui.portrait.PortraitCard
+import com.watchage.ui.components.rayBackdrop
+import com.watchage.ui.theme.MetricState
+import com.watchage.ui.theme.Premium
+import com.watchage.ui.theme.PremiumType
 
+/** One card per metric, the ones adding the most years first. Tap a card for its history. */
 @Composable
-fun BreakdownScreen(viewModel: BreakdownViewModel = hiltViewModel()) {
-    val result by viewModel.result.collectAsState()
+fun BreakdownScreen(
+    onOpenMetric: (String) -> Unit = {},
+    onOpenPortrait: () -> Unit = {},
+    onSetupPortrait: () -> Unit = {},
+    viewModel: BreakdownViewModel = hiltViewModel()
+) {
+    val ui by viewModel.ui.collectAsState()
+    val result = ui.result
+    val years = (result as? AgeResult.Computed)?.perMetricYears
+    val portraitStage = ui.portraitStage
 
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .background(HauntedBlack)
-            .padding(16.dp)
+            .background(Premium.Void)
+            // Light-ray backdrop (spec ray-backdrop), before the scroll so it stays fixed.
+            .rayBackdrop()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            // Room for the floating glass bar
+            .padding(LocalBottomBarPadding.current),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text("Breakdown", style = PremiumType.Title)
         Text(
-            "📊 Age Impact Breakdown",
-            style = MaterialTheme.typography.headlineMedium.copy(color = AmberAccent, fontWeight = FontWeight.Bold)
+            "How each habit moves your equivalent age. Years are measured against health targets, not against other people.",
+            style = PremiumType.Body
         )
-        Text(
-            "Mortality hazard shifts relative to WHOOP-aligned health targets",
-            color = MutedWhite,
-            fontSize = 12.sp
-        )
-        Spacer(Modifier.height(16.dp))
 
-        when (val r = result) {
-            null -> CircularProgressIndicator(color = AmberAccent, modifier = Modifier.align(Alignment.CenterHorizontally))
-            is AgeResult.Insufficient -> {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("🕯 Insufficient Data", color = AmberLight, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Need ${21 - r.daysAvailable} more days of data to compute individual metric contributions.",
-                            color = MutedWhite,
-                            fontSize = 13.sp
-                        )
-                    }
+        // The Portrait sits at the top, above the room cards (spec portrait PR-7.4).
+        PortraitCard(
+            targetStage = portraitStage, onOpen = onOpenPortrait, onSetup = onSetupPortrait,
+            ageText = ui.nameplateAge, badSleep = ui.badSleep
+        )
+
+        if (result == null) {
+            CircularProgressIndicator(color = Premium.Lamp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        } else {
+            if (result is AgeResult.Insufficient) {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text("CALIBRATING", style = PremiumType.Section)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "${result.daysAvailable} of ${Evidence.MIN_DATA_DAYS} days collected. " +
+                            "Years appear once there is enough data. Your readings are shown below.",
+                        style = PremiumType.Body
+                    )
                 }
             }
-            is AgeResult.Computed -> BreakdownBars(r.perMetricYears)
+            val ordered = MetricCatalog.all.sortedByDescending { years?.get(it.key) ?: Double.NEGATIVE_INFINITY }
+            ordered.forEach { info ->
+                val value = remember(ui.snapshots, ui.age, info.key) {
+                    MetricSeriesBuilder.current(info.key, ui.snapshots, ui.age)
+                }
+                MetricBreakdownCard(info, value, years?.get(info.key), ui.age) { onOpenMetric(info.key) }
+            }
         }
     }
 }
-
-private data class MetricMeta(
-    val name: String,
-    val target: String,
-    val citation: String,
-    val cluster: String
-)
 
 @Composable
-private fun BreakdownBars(perMetricYears: Map<String, Double>) {
-    val meta = mapOf(
-        "vo2max" to MetricMeta("Cardiorespiratory (VO2max)", "Target: 40-46 mL/kg/min", "Kodama 2009 JAMA", "Fitness"),
-        "resting_hr" to MetricMeta("Sleeping Resting HR", "Target: 60 bpm (M) / 64 bpm (F)", "Zhang 2016 CMAJ", "Fitness"),
-        "lean_mass" to MetricMeta("Lean Body Mass %", "Target: ≥80% (M) / ≥67% (F)", "Jayedi 2022 Int J Obes", "Fitness"),
-        "steps" to MetricMeta("Daily Steps", "Target: 8,000 / day (5,600 if 60+)", "Paluch 2022 Lancet", "Activity"),
-        "hr_zones_low" to MetricMeta("Moderate Aerobic (Z1-3)", "Target: ≥100 min/wk", "Lee 2022 Circulation", "Activity"),
-        "hr_zones_high" to MetricMeta("Vigorous Aerobic (Z4-5)", "Target: ≥10 min/wk", "Lee 2022 Circulation", "Activity"),
-        "strength" to MetricMeta("Strength Training", "Target: ≥40 min/wk (reward-only)", "Momma 2022 BJSM", "Activity"),
-        "sleep_consistency" to MetricMeta("Sleep Regularity Index", "Target: SRI ≥ 70", "Windred 2024 SLEEP", "Sleep"),
-        "sleep_duration" to MetricMeta("Sleep Duration", "Target: 7–9 h/night", "Cappuccio 2010 SLEEP", "Sleep")
-    )
-
-    val maxAbs = perMetricYears.values.maxOfOrNull { abs(it) }?.coerceAtLeast(1.0) ?: 1.0
-
-    // Group by cluster
-    listOf("Fitness", "Activity", "Sleep").forEach { clusterName ->
-        Text(
-            text = "⚡ $clusterName Cluster",
-            color = AmberLight,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
-        )
-
-        val clusterKeys = meta.filter { it.value.cluster == clusterName }.keys
-        clusterKeys.forEach { key ->
-            val delta = perMetricYears[key] ?: 0.0
-            val info = meta[key] ?: MetricMeta(key, "", "", "")
-            val fraction = (abs(delta) / maxAbs).toFloat().coerceIn(0f, 1f)
-            val barColor = if (delta > 0.05) DangerRedLight else if (delta < -0.05) MutedGreenLight else MutedWhite
-
-            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(info.name, color = GhostWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${info.target} • ${info.citation}", color = MutedWhite, fontSize = 11.sp)
-                    }
-                    val sign = if (delta > 0) "+" else if (delta < 0) "" else "±"
-                    Text(
-                        "$sign%.1f yrs".format(delta),
-                        color = barColor,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .background(HauntedGray, RoundedCornerShape(4.dp))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction)
-                            .background(barColor, RoundedCornerShape(4.dp))
-                    )
+private fun MetricBreakdownCard(
+    info: MetricInfo,
+    value: MetricValue,
+    years: Double?,
+    age: Double,
+    onClick: () -> Unit
+) {
+    GlassCard(Modifier.fillMaxWidth(), onClick = onClick) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                Text(info.room.uppercase(), style = PremiumType.Section)
+                Text(info.name, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+            }
+            years?.let { StateChip(MetricState.forYears(it)) }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(info.format(value.value), style = PremiumType.Number)
+                if (value.value != null && info.unit.isNotEmpty()) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(info.unit, style = PremiumType.Small, modifier = Modifier.padding(bottom = 4.dp))
                 }
             }
-            HorizontalDivider(color = HauntedGray.copy(alpha = 0.5f), thickness = 0.5.dp)
+            if (years != null) {
+                Text(formatYears(years), style = PremiumType.NumberSmall.copy(color = MetricState.forYears(years).color))
+            }
         }
+        Spacer(Modifier.height(10.dp))
+        if (value.value != null) {
+            MetricBar(info, value.value!!, age)
+            Spacer(Modifier.height(10.dp))
+        }
+        Text(info.explanation, style = PremiumType.Body)
+        MetricNotes(value)
     }
 }
+
+/** Marks for missing or estimated numbers. Shown on cards and in the detail view. */
+@Composable
+internal fun MetricNotes(value: MetricValue) {
+    val note = when {
+        value.value == null -> "No data yet"
+        value.estimated -> "Estimated, no recent runs"
+        value.fromModelWindow -> "Window average, daily history is still filling in"
+        else -> null
+    }
+    if (note != null) {
+        Spacer(Modifier.height(8.dp))
+        TagChip(note)
+    }
+}
+
+/** Where you sit between the unhealthy end (left) and the healthy end (right). The tick is the target. */
+@Composable
+internal fun MetricBar(info: MetricInfo, value: Double, age: Double, modifier: Modifier = Modifier) {
+    val position = info.barPosition(value)
+    val target = info.barPosition(info.target(age))
+    Canvas(
+        modifier
+            .fillMaxWidth()
+            .height(16.dp)
+            .semantics { contentDescription = "${info.name} sits ${(position * PERCENT).toInt()} percent of the way from unhealthy to healthy" }
+    ) {
+        val barH = 8.dp.toPx()
+        val top = (size.height - barH) / 2f
+        drawRoundRect(
+            Brush.horizontalGradient(listOf(Premium.Bad, Premium.Okay, Premium.Good)),
+            Offset(0f, top), Size(size.width, barH), CornerRadius(barH / 2f), alpha = 0.55f
+        )
+        val tx = size.width * target
+        drawLine(Premium.TextPrimary.copy(alpha = 0.7f), Offset(tx, top - 3f), Offset(tx, top + barH + 3f), strokeWidth = 2f)
+        drawCircle(Premium.TextPrimary, 7.dp.toPx() / 2f + 2f, Offset(size.width * position, size.height / 2f))
+        drawCircle(Premium.Void, 7.dp.toPx() / 2f - 1f, Offset(size.width * position, size.height / 2f))
+    }
+}
+
+private const val PERCENT = 100
