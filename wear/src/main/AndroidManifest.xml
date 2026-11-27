@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature android:name="android.hardware.type.watch" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="Hauntspan"
+        android:theme="@android:style/Theme.DeviceDefault">
+
+        <!-- Needs the phone app for its data (it computes everything). -->
+        <meta-data android:name="com.google.android.wearable.standalone" android:value="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Receives the summary and the pumpkin images from the phone. -->
+        <service
+            android:name=".SummaryListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/hauntspan" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".PumpkinTileService"
+            android:exported="true"
+            android:label="Hauntspan"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/ic_pumpkin" />
+        </service>
+
+        <service
+            android:name=".PumpkinComplicationService"
+            android:exported="true"
+            android:icon="@drawable/ic_pumpkin"
+            android:label="Hauntspan age"
+            android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER">
+            <intent-filter>
+                <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
+            </intent-filter>
+            <meta-data
+                android:name="android.support.wearable.complications.SUPPORTED_TYPES"
+                android:value="SHORT_TEXT,SMALL_IMAGE,PHOTO_IMAGE" />
+            <!-- Pushed when new data arrives from the phone, never polled. -->
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0" />
+            <!-- Our own watch face may use this data source by default, without asking the user. -->
+            <meta-data android:name="android.support.wearable.complications.SAFE_WATCH_FACES" android:value="com.watchage.watchface" />
+            <meta-data android:name="android.support.wearable.complications.SAFE_WATCH_FACE_SUPPORTED_TYPES" android:value="SHORT_TEXT,SMALL_IMAGE,PHOTO_IMAGE" />
+        </service>
+    </application>
+</manifest>

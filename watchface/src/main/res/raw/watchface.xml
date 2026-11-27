@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Hauntspan watch face (Watch Face Format v1; spec .kiro/specs/wear WR-4).
+  Screen on: the pumpkin with the age, a ~3 s candle flicker each time the face becomes visible,
+  then still; thin hour and minute hands. Always-on: the glowing age and the hands, no animation.
+
+  The age is baked into this face (user decision, 27 Nov): on the Galaxy Watch8 Classic the face
+  never connected to our complication data source, and Customize would not open. The two images
+  are the ones the phone sent to the watch; tools/update_watchface_age.ps1 pulls them again from
+  the watch, rebuilds this face and installs it when the age changes.
+-->
+<WatchFace width="450" height="450">
+  <Metadata key="CLOCK_TYPE" value="ANALOG" />
+  <Metadata key="PREVIEW_TIME" value="10:08:32" />
+
+  <Scene backgroundColor="#ff000000">
+
+    <!-- Screen on: the pumpkin with the age. -->
+    <Group name="pumpkin" x="0" y="0" width="450" height="450" alpha="255">
+      <Variant mode="AMBIENT" target="alpha" value="0" />
+      <PartImage x="0" y="0" width="450" height="450">
+        <Image resource="pumpkin_age" />
+      </PartImage>
+    </Group>
+
+    <!-- Always-on: only the glowing age. -->
+    <Group name="ambientAge" x="0" y="0" width="450" height="450" alpha="0">
+      <Variant mode="AMBIENT" target="alpha" value="255" />
+      <PartImage x="0" y="0" width="450" height="450">
+        <Image resource="ambient_age" />
+      </PartImage>
+    </Group>
+
+    <!-- Candle flicker: plays once each time the screen turns on (the layer becomes visible when
+         always-on ends), about 3 s, then hides. Each dark or bright moment lasts at least 0.2 s,
+         so at most 2.5 flashes a second. Frames come from tools/make_wear_assets.py. -->
+    <Group name="flicker" x="0" y="0" width="450" height="450" alpha="255">
+      <Variant mode="AMBIENT" target="alpha" value="0" />
+      <PartAnimatedImage x="0" y="0" width="450" height="450">
+        <AnimationController play="ON_VISIBLE" beforePlaying="HIDE" afterPlaying="HIDE" resumePlayBack="FALSE" />
+        <SequenceImages loopCount="1" frameRate="10" thumbnail="flicker_0">
+          <Image resource="flicker_5" /><Image resource="flicker_5" /><Image resource="flicker_5" />
+          <Image resource="flicker_0" /><Image resource="flicker_0" /><Image resource="flicker_0" />
+          <Image resource="flicker_3" /><Image resource="flicker_3" />
+          <Image resource="flicker_1" /><Image resource="flicker_1" /><Image resource="flicker_1" />
+          <Image resource="flicker_3" /><Image resource="flicker_3" />
+          <Image resource="flicker_0" /><Image resource="flicker_0" /><Image resource="flicker_0" />
+          <Image resource="flicker_3" /><Image resource="flicker_3" />
+          <Image resource="flicker_1" /><Image resource="flicker_1" /><Image resource="flicker_1" /><Image resource="flicker_1" />
+          <Image resource="flicker_2" /><Image resource="flicker_2" /><Image resource="flicker_2" />
+          <Image resource="flicker_0" /><Image resource="flicker_0" /><Image resource="flicker_0" />
+          <Image resource="flicker_0" /><Image resource="flicker_0" />
+        </SequenceImages>
+      </PartAnimatedImage>
+    </Group>
+
+    <!-- Thin analog hands, on screen-on and always-on (dimmer in always-on). -->
+    <Group name="hands" x="0" y="0" width="450" height="450" alpha="255">
+      <Variant mode="AMBIENT" target="alpha" value="190" />
+      <AnalogClock x="0" y="0" width="450" height="450">
+        <HourHand resource="hand_hour" x="218" y="113" width="15" height="130" pivotX="0.5" pivotY="0.8615" />
+        <MinuteHand resource="hand_minute" x="219" y="55" width="13" height="192" pivotX="0.5" pivotY="0.8854" />
+      </AnalogClock>
+    </Group>
+
+  </Scene>
+</WatchFace>
