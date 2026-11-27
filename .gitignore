@@ -15,3 +15,9 @@ lambda/.aws-sam/
 *.env
 __pycache__/
 *.pyc
+wear/build/
+watchface/build/
+shared/build/
+worker/**/node_modules/
+worker/**/.wrangler/
+worker/**/.dev.vars
