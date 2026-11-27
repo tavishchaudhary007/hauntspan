@@ -1,0 +1,118 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "c2e55a670f2fde3de9493345423bc62f",
+    "entities": [
+      {
+        "tableName": "health_snapshots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`date` TEXT NOT NULL, `sleepDurationHours` REAL, `sleepRegularityIndex` REAL, `stepsPerDay` REAL, `hrZonesLowMinPerWeek` REAL, `hrZonesHighMinPerWeek` REAL, `strengthMinPerWeek` REAL, `vo2MaxMlKgMin` REAL, `restingHrBpm` REAL, `leanMassFraction` REAL, `computedWeeklyAge` REAL, `chronologicalAge` REAL, `jurcaInputRestingHr` REAL, `nightSpikeHours` TEXT, `sleepRhrBpm` REAL, PRIMARY KEY(`date`))",
+        "fields": [
+          {
+            "fieldPath": "date",
+            "columnName": "date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sleepDurationHours",
+            "columnName": "sleepDurationHours",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "sleepRegularityIndex",
+            "columnName": "sleepRegularityIndex",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "stepsPerDay",
+            "columnName": "stepsPerDay",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "hrZonesLowMinPerWeek",
+            "columnName": "hrZonesLowMinPerWeek",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "hrZonesHighMinPerWeek",
+            "columnName": "hrZonesHighMinPerWeek",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "strengthMinPerWeek",
+            "columnName": "strengthMinPerWeek",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "vo2MaxMlKgMin",
+            "columnName": "vo2MaxMlKgMin",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "restingHrBpm",
+            "columnName": "restingHrBpm",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "leanMassFraction",
+            "columnName": "leanMassFraction",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "computedWeeklyAge",
+            "columnName": "computedWeeklyAge",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "chronologicalAge",
+            "columnName": "chronologicalAge",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "jurcaInputRestingHr",
+            "columnName": "jurcaInputRestingHr",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "nightSpikeHours",
+            "columnName": "nightSpikeHours",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "sleepRhrBpm",
+            "columnName": "sleepRhrBpm",
+            "affinity": "REAL",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "date"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c2e55a670f2fde3de9493345423bc62f')"
+    ]
+  }
+}

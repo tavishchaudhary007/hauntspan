@@ -37,7 +37,7 @@ class ProbeViewModel @Inject constructor(
             isSyncing.value = true
             exportStatus.value = "Syncing from Samsung Health..."
             try {
-                val count = repository.syncFromHealth(60)
+                val count = repository.syncFromHealth(com.watchage.Evidence.TRENDS_MAX_DAYS)
                 exportStatus.value = "Synced $count daily snapshots."
             } catch (e: Exception) {
                 exportStatus.value = "Sync failed: ${e.message}"

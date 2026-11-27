@@ -46,5 +46,31 @@ data class HealthSnapshot(
     /** Chronological age in years at time of snapshot. Used by Jurca fallback. */
     val chronologicalAge: Double?,
     /** Resting HR used as Jurca fallback input (same as restingHrBpm, kept for clarity). */
-    val jurcaInputRestingHr: Double?
+    val jurcaInputRestingHr: Double?,
+
+    // -- Night signals (added in DB v2, auto-migration) --
+    /**
+     * Local-time hours (0-23) at which heart-rate spikes started during the night that began
+     * on this date's evening, comma separated (e.g. "2,4"). Empty string = night analysed, no spikes.
+     * Null = no data for that night. Computed by the engine (NightSpikes), not the reader.
+     */
+    val nightSpikeHours: String? = null,
+    /** Lowest rolling 5-min mean HR during that night's sleep session (bpm). Null = no data. */
+    val sleepRhrBpm: Double? = null,
+
+    // -- Per-day history for charts (added in DB v3, auto-migration). Null = no data that day. --
+    /** Hours asleep that night (no fallback to an average). */
+    val sleepNightHours: Double? = null,
+    /** Rolling 14-day Sleep Regularity Index at the end of this day. */
+    val sriRolling14: Double? = null,
+    /** Minutes in HR zones 1-3 on this day. Charts add up a rolling 7 days. */
+    val zonesLowMinDay: Double? = null,
+    /** Minutes in HR zones 4-5 on this day. */
+    val zonesHighMinDay: Double? = null,
+    /** Strength minutes on this day. */
+    val strengthMinDay: Double? = null,
+    /** VO2max reading from this day's outdoor runs (sparse). */
+    val vo2RunDay: Double? = null,
+    /** Lean-mass fraction measured this day (sparse). */
+    val leanMassDay: Double? = null
 )

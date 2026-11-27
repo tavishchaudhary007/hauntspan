@@ -7,6 +7,8 @@ import com.samsung.android.sdk.health.data.request.DataTypes
 import com.samsung.android.sdk.health.data.request.InstantTimeFilter
 import com.samsung.android.sdk.health.data.request.Ordering
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
 
@@ -146,4 +148,94 @@ class ExerciseReader(private val store: HealthDataStore) {
             ExerciseData()
         }
     }
+
+    /**
+     * Per-day exercise numbers for history charts: minutes in HR zones 1-3 and 4-5, strength minutes,
+     * and the VO2max reading from that day's runs. Same classification as [read]; the charts add
+     * these up over a rolling 7 days.
+     */
+    suspend fun readDaily(
+        windowDays: Int,
+        chronologicalAge: Double = 40.0,
+        restingHrBpm: Double? = 60.0
+    ): Map<LocalDate, DailyExercise> {
+        return try {
+            val zone = ZoneId.systemDefault()
+            val now = Instant.now()
+            val request = DataTypes.EXERCISE.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(now.minus(windowDays.toLong(), ChronoUnit.DAYS), now))
+                .setOrdering(Ordering.DESC)
+                .build()
+            val sessions = mutableListOf<ExerciseSession>()
+            for (point in store.readData(request).dataList) {
+                runCatching { point.getValue(DataType.ExerciseType.SESSIONS) }.getOrNull()?.let { sessions.addAll(it) }
+            }
+            if (sessions.isEmpty()) return emptyMap()
+
+            val tanakaHrMax = 208.0 - 0.7 * chronologicalAge
+            val highestWorkoutHr = sessions.mapNotNull { it.maxHeartRate?.toDouble() }.filter { it < 230.0 }.maxOrNull() ?: 0.0
+            val hrMax = max(tanakaHrMax, highestWorkoutHr)
+            val rhr = restingHrBpm ?: 60.0
+            val hrReserve = max(20.0, hrMax - rhr)
+            val runTypes = setOf(
+                DataType.ExerciseType.PredefinedExerciseType.RUNNING,
+                DataType.ExerciseType.PredefinedExerciseType.TRACK_RUNNING
+            )
+
+            val byDay = sessions.groupBy { it.startTime.atZone(zone).toLocalDate() }
+            byDay.mapValues { (_, day) ->
+                var low = 0.0
+                var high = 0.0
+                var strength = 0.0
+                for (s in day) {
+                    val minutes = s.duration.toMinutes().toDouble()
+                    if (isStrength(s)) strength += minutes
+                    val meanHr = s.meanHeartRate?.toDouble()
+                    if (meanHr != null && meanHr > rhr) {
+                        val pct = (meanHr - rhr) / hrReserve
+                        when {
+                            pct >= 0.80 -> high += minutes
+                            pct >= 0.40 -> low += minutes
+                        }
+                    }
+                }
+                val vo2 = day.filter { it.exerciseType in runTypes }
+                    .mapNotNull { it.vo2Max?.toDouble() }
+                    .filter { it > 10.0 && it < 90.0 }
+                    .takeIf { it.isNotEmpty() }?.average()
+                DailyExercise(low, high, strength, vo2)
+            }
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun isStrength(session: ExerciseSession): Boolean {
+        val title = session.customTitle?.lowercase() ?: ""
+        return session.exerciseType in STRENGTH_TYPES ||
+            title.contains("strength") || title.contains("weight") ||
+            title.contains("gym") || title.contains("hiit") ||
+            title.contains("squat") || title.contains("bench")
+    }
+
+    private companion object {
+        val STRENGTH_TYPES = setOf(
+            DataType.ExerciseType.PredefinedExerciseType.WEIGHT_MACHINE,
+            DataType.ExerciseType.PredefinedExerciseType.PUSH_UPS,
+            DataType.ExerciseType.PredefinedExerciseType.PULL_UPS,
+            DataType.ExerciseType.PredefinedExerciseType.SIT_UPS,
+            DataType.ExerciseType.PredefinedExerciseType.CIRCUIT_TRAINING,
+            DataType.ExerciseType.PredefinedExerciseType.PILATES,
+            DataType.ExerciseType.PredefinedExerciseType.YOGA,
+            DataType.ExerciseType.PredefinedExerciseType.STRETCHING
+        )
+    }
 }
+
+/** One day of exercise: minutes in zones 1-3 / 4-5, strength minutes, and that day's run VO2max (if any). */
+data class DailyExercise(
+    val zonesLowMin: Double,
+    val zonesHighMin: Double,
+    val strengthMin: Double,
+    val vo2Max: Double?
+)

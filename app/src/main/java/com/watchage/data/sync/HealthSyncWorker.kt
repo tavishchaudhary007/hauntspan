@@ -17,7 +17,7 @@ class HealthSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         return try {
-            val count = realRepo.syncFromHealth(windowDays = 60)
+            val count = realRepo.syncFromHealth(windowDays = com.watchage.Evidence.TRENDS_MAX_DAYS)
             if (count > 0) Result.success() else Result.retry()
         } catch (e: Exception) {
             Result.retry()

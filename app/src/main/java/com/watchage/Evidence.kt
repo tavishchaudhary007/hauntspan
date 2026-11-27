@@ -1,7 +1,7 @@
 package com.watchage
 
 /**
- * Evidence.kt — single source of truth for every numeric coefficient in Watch Age.
+ * Evidence.kt — single source of truth for every numeric coefficient in Hauntspan.
  *
  * Rules:
  *   • Single source of truth: no numeric coefficients outside Evidence.kt.
@@ -51,7 +51,7 @@ object Evidence {
     const val MIN_METRICS_PRESENT: Int = 4
 
     /**
-     * Total history window for Watch Age (last 6 months).
+     * Total history window for Hauntspan (last 6 months).
      * [SPEC Sec 7.5]
      */
     const val TOTAL_HISTORY_DAYS: Int = 180
@@ -466,4 +466,110 @@ object Evidence {
     const val GHOST_DOCTOR_MAX_WORDS: Int = 300
     const val GHOST_DOCTOR_INTERVAL_DAYS: Long = 7L
     const val TRENDS_MAX_DAYS: Int = 90
+
+    // -- Ghost Doctor Q&A chat (spec: .kiro/specs/ghost-chat) --
+
+    /** Longest question the chat accepts. [design choice: keeps Gemini free-tier tokens small] */
+    const val GHOST_CHAT_MAX_QUESTION_CHARS: Int = 200
+
+    /** Recent chat messages sent along with a question. [design choice] */
+    const val GHOST_CHAT_HISTORY_MESSAGES: Int = 6
+
+    /** Questions allowed per rate window. [design choice: protects Gemini free-tier quota] */
+    const val GHOST_CHAT_MAX_QUESTIONS_PER_WINDOW: Int = 5
+
+    /** Rate window length in milliseconds (one minute). [design choice] */
+    const val GHOST_CHAT_RATE_WINDOW_MS: Long = 60_000L
+
+    // -- Night signals: heart-rate spikes + high sleeping RHR (spec: .kiro/specs/house-ui) --
+
+    /** Nights looked at for spike hours and "rested high" counts. [design choice: one week] */
+    const val NIGHT_SIGNAL_NIGHTS: Int = 7
+
+    /**
+     * Spike rule, moved unchanged from the old HeartRateReader: a sleeping reading is a spike when it
+     * is above max(85 bpm, the night's lowest 5-min mean + 25 bpm). [design choice]
+     */
+    const val NIGHT_SPIKE_ABS_BPM: Double = 85.0
+    const val NIGHT_SPIKE_ABOVE_LOWEST_BPM: Double = 25.0
+
+    /** A night counts as a spike night only with at least this many spike readings. [design choice, unchanged] */
+    const val NIGHT_SPIKE_MIN_READINGS: Int = 3
+
+    /** Spike readings closer than this belong to the same spike episode (minutes). [design choice] */
+    const val NIGHT_SPIKE_EPISODE_GAP_MIN: Long = 30L
+
+    /** Rolling window and step for the lowest sleeping mean HR (SPEC Sec 2.2: 5-min mean). */
+    const val NIGHT_RHR_WINDOW_SECONDS: Long = 300L
+    const val NIGHT_RHR_STEP_SECONDS: Long = 60L
+
+    /** Plausible sleeping-HR range used to accept a night's lowest mean. [design choice, unchanged] */
+    const val NIGHT_RHR_MIN_BPM: Double = 28.0
+    const val NIGHT_RHR_MAX_BPM: Double = 120.0
+
+    /** Fewer readings than this inside a sleep session = night not analysed. [design choice, unchanged] */
+    const val NIGHT_MIN_READINGS: Int = 5
+
+    /** Sleeping RHR above this marks a night as "rested high". [design choice, same rule as before: 68 bpm] */
+    const val HIGH_SLEEP_RHR_BPM: Double = 68.0
+
+    /**
+     * A night belongs to the evening it started: a time is shifted back this many hours before taking
+     * its local date, so 02:00 on the 5th counts for the night of the 4th. [design choice]
+     */
+    const val NIGHT_EVENING_SHIFT_HOURS: Long = 12L
+
+    /** Bad-sleep rule for the lights: last night's sleep adds more than this many years. [design choice, same +0.3 as before] */
+    const val BAD_SLEEP_YEARS_THRESHOLD: Double = 0.3
+
+    /** Most ghosts shown at once. [design choice] */
+    const val GHOST_MAX_COUNT: Int = 5
+
+    // -- Display only (premium UI): windows for the value shown on a card, and bar scales. [design choice] --
+    // The age model does not use these. They only decide what a card shows and where a bar's ends are.
+
+    const val DISPLAY_SLEEP_NIGHTS: Int = 14
+    const val DISPLAY_RHR_NIGHTS: Int = 14
+    const val DISPLAY_STEPS_DAYS: Int = 30
+    const val DISPLAY_LEAN_DAYS: Int = 30
+    const val DISPLAY_VO2_DAYS: Int = 90
+    /** VO2max needs at least this many run readings, else it is an estimate (SPEC Sec 8.1). */
+    const val VO2MAX_MIN_RUN_READINGS: Int = 2
+    /** Zone and strength minutes are charted as a rolling total over this many days. */
+    const val ROLLING_MINUTES_DAYS: Int = 7
+
+    // Bar ends: "unhealthy end" to "healthy end". Targets come from the constants above.
+    const val BAR_SLEEP_HOURS_WORST: Double = 5.0
+    const val BAR_SLEEP_HOURS_BEST: Double = 8.0
+    const val BAR_SRI_WORST: Double = 40.0
+    const val BAR_SRI_BEST: Double = 95.0
+    const val BAR_STEPS_WORST: Double = 2000.0
+    const val BAR_STEPS_BEST: Double = 12000.0
+    const val BAR_ZONES_LOW_WORST: Double = 0.0
+    const val BAR_ZONES_LOW_BEST: Double = 200.0
+    const val BAR_ZONES_HIGH_WORST: Double = 0.0
+    const val BAR_ZONES_HIGH_BEST: Double = 40.0
+    const val BAR_STRENGTH_WORST: Double = 0.0
+    const val BAR_STRENGTH_BEST: Double = 120.0
+    const val BAR_VO2_WORST: Double = 25.0
+    const val BAR_VO2_BEST: Double = 55.0
+    const val BAR_RHR_WORST: Double = 80.0
+    const val BAR_RHR_BEST: Double = 50.0
+    const val BAR_LEAN_WORST_PCT: Double = 60.0
+    const val BAR_LEAN_BEST_PCT: Double = 90.0
+
+    /** Colour states for a metric card, by years added. Good at or below, bad above. [design choice] */
+    const val STATE_GOOD_MAX_YEARS: Double = -0.1
+    const val STATE_BAD_MIN_YEARS: Double = 0.3
+
+    /** Pace gauge colour: slower than this is good, faster than [PACE_BAD_MIN] is bad. [design choice, same as the offline ghost text] */
+    const val PACE_GOOD_MAX: Double = 0.9
+    const val PACE_BAD_MIN: Double = 1.1
+
+    /** A room counts as stale, and adds to the cobwebs on the age numbers, after this many days with no new reading. [design choice] */
+    const val COBWEB_AFTER_DAYS: Int = 3
+    /** Same, for metrics that only come from runs or body scans, which are naturally days apart. [design choice] */
+    const val COBWEB_AFTER_DAYS_SPARSE: Int = 14
+    /** The cobwebs on the age numbers are full size when this many of the nine rooms are stale. [design choice] */
+    const val COBWEB_FULL_AT_ROOMS: Int = 4
 }

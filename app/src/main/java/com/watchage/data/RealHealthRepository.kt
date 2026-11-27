@@ -9,6 +9,9 @@ import com.watchage.data.health.readers.*
 import com.watchage.dataStore
 import com.watchage.engine.AgeModel
 import com.watchage.engine.AgeResult
+import com.watchage.engine.NightSignals
+import com.watchage.engine.NightSummary
+import com.watchage.engine.NightSpikes
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.ZoneId
 import javax.inject.Inject
 
 class RealHealthRepository @Inject constructor(
@@ -62,7 +66,8 @@ class RealHealthRepository @Inject constructor(
         val stepsMap = StepsReader(store).readDailyStepsRange(startDate, today)
         val sleepData = SleepReader(store).read(windowDays = windowDays.coerceAtMost(30))
         val dailySleep = SleepReader(store).readDailySleepRange(windowDays = windowDays)
-        val hrData = HeartRateReader(store).read(
+        val hrReader = HeartRateReader(store)
+        val hrData = hrReader.read(
             windowDays = 14,
             chronologicalAge = userAge
         )
@@ -72,9 +77,30 @@ class RealHealthRepository @Inject constructor(
         )
         val body = BodyCompositionReader(store).read(windowDays = 30)
 
+        // Per-day history for the charts (one value per day or night, no averages repeated).
+        val sleepHistory = SleepReader(store).readHistory(windowDays)
+        val exerciseDaily = ExerciseReader(store).readDaily(windowDays, userAge, hrData.restingHrBpm)
+        val leanDaily = BodyCompositionReader(store).readDaily(windowDays)
+
         val allDates = (stepsMap.keys + dailySleep.keys).toMutableSet()
         if (allDates.isEmpty()) {
             allDates.add(today)
+        }
+
+        // Night signals: for each sleep session the reader returns raw readings; the engine analyses
+        // them in the phone's local time (per night: lowest 5-min mean and spike hours).
+        val zone = ZoneId.systemDefault()
+        val nights = sleepHistory.sessions.flatMap { session ->
+            val readings = hrReader.readRange(session.first, session.second)
+            NightSpikes.analyzeNights(readings, listOf(session), zone)
+        }.groupBy { it.nightDate }.mapValues { (_, parts) ->
+            parts.reduce { a, b ->
+                NightSummary(
+                    a.nightDate,
+                    listOfNotNull(a.sleepRhrBpm, b.sleepRhrBpm).minOrNull(),
+                    (a.spikeHours + b.spikeHours).distinct().sorted()
+                )
+            }
         }
 
         val snapshots = allDates.sortedBy { it }.map { date ->
@@ -91,7 +117,17 @@ class RealHealthRepository @Inject constructor(
                 leanMassFraction = body.leanMassFraction,
                 computedWeeklyAge = null,
                 chronologicalAge = userAge,
-                jurcaInputRestingHr = hrData.restingHrBpm
+                jurcaInputRestingHr = hrData.restingHrBpm,
+                nightSpikeHours = nights[date]?.let { NightSignals.formatSpikeHours(it.spikeHours) },
+                sleepRhrBpm = nights[date]?.sleepRhrBpm,
+                sleepNightHours = dailySleep[date],
+                sriRolling14 = sleepHistory.sriByDate[date],
+                // A day with no workout is 0 minutes; null only when no exercise data was readable at all.
+                zonesLowMinDay = if (exerciseDaily.isEmpty()) null else exerciseDaily[date]?.zonesLowMin ?: 0.0,
+                zonesHighMinDay = if (exerciseDaily.isEmpty()) null else exerciseDaily[date]?.zonesHighMin ?: 0.0,
+                strengthMinDay = if (exerciseDaily.isEmpty()) null else exerciseDaily[date]?.strengthMin ?: 0.0,
+                vo2RunDay = exerciseDaily[date]?.vo2Max,
+                leanMassDay = leanDaily[date]
             )
         }
 

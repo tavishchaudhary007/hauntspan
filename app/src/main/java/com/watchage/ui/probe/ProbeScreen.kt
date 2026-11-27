@@ -1,5 +1,6 @@
 package com.watchage.ui.probe
 
+import com.watchage.ui.components.LocalBottomBarPadding
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,7 +22,7 @@ fun ProbeScreen(viewModel: ProbeViewModel = hiltViewModel()) {
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberScrollState()).padding(LocalBottomBarPadding.current)
     ) {
         Text("Raw Health Probe", style = MaterialTheme.typography.headlineMedium, color = AmberAccent)
         Spacer(Modifier.height(16.dp))

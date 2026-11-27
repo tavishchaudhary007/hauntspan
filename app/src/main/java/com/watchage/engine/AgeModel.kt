@@ -387,6 +387,9 @@ object AgeModel {
             events.add("Irregular sleep schedule (SRI %.0f)".format(avgSri))
         }
 
+        // Night heart-rate signals: spike hours and "rested high" nights (last 7 nights)
+        events.addAll(NightSignals.analyze(window).events)
+
         // Top 3 metric contributions
         deltas.entries.sortedByDescending { abs(it.value) }.take(3).forEach { (key, delta) ->
             if (abs(delta) >= 0.1) {

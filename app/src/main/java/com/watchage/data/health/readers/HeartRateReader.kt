@@ -9,6 +9,7 @@ import com.samsung.android.sdk.health.data.request.InstantTimeFilter
 import com.samsung.android.sdk.health.data.request.Ordering
 import com.samsung.android.sdk.health.data.request.ReadSourceFilter
 import com.samsung.android.sdk.health.data.response.DataResponse
+import com.watchage.engine.HrReading
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -20,9 +21,7 @@ data class HeartRateData(
     val validNightsCount: Int = 0,
     val has10hCoverageToday: Boolean = false,
     val zonesLowMinPerWeek: Double? = null,
-    val zonesHighMinPerWeek: Double? = null,
-    val nightSpikesCount: Int = 0,
-    val notableNightEvents: List<String> = emptyList()
+    val zonesHighMinPerWeek: Double? = null
 )
 
 internal data class InternalHeartRate(
@@ -99,7 +98,6 @@ class HeartRateReader(private val store: HealthDataStore) {
 
             // 2. Sleeping RHR: for each night, lowest rolling 5-min mean HR inside sleep session (SPEC Sec 2.2)
             val nightRhrs = mutableListOf<Double>()
-            val spikes = mutableListOf<String>()
 
             for ((sleepStart, sleepEnd) in sleepSessions) {
                 val sleepHrSamples = allSamples.filter { it.startTime >= sleepStart && it.endTime <= sleepEnd }
@@ -110,11 +108,7 @@ class HeartRateReader(private val store: HealthDataStore) {
                     if (lowest5MinMean != null && lowest5MinMean in 28.0..120.0) {
                         nightRhrs.add(lowest5MinMean)
 
-                        // Check for sleep HR spikes (> 85 bpm or > lowest5MinMean + 25)
-                        val spikeSamples = sleepHrSamples.filter { it.heartRate > max(85f, (lowest5MinMean + 25.0).toFloat()) }
-                        if (spikeSamples.size >= 3) {
-                            spikes.add("Night HR spike detected during sleep ($sleepStart)")
-                        }
+
                     }
                 }
             }
@@ -143,12 +137,42 @@ class HeartRateReader(private val store: HealthDataStore) {
                 validNightsCount = nightRhrs.size,
                 has10hCoverageToday = has10hCoverageToday,
                 zonesLowMinPerWeek = null,
-                zonesHighMinPerWeek = null,
-                nightSpikesCount = spikes.size,
-                notableNightEvents = spikes
+                zonesHighMinPerWeek = null
             )
         } catch (e: Exception) {
             HeartRateData()
+        }
+    }
+
+    /**
+     * Raw readings between [start] and [end] (watch only). No analysis here: the engine
+     * (NightSpikes) finds spikes and the night's lowest mean from these.
+     */
+    suspend fun readRange(start: Instant, end: Instant): List<HrReading> {
+        return try {
+            val request = DataTypes.HEART_RATE.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(start, end))
+                .setSourceFilter(ReadSourceFilter.fromDeviceType(DeviceGroup.WATCH))
+                .setOrdering(Ordering.ASC)
+                .build()
+            val response: DataResponse<HealthDataPoint> = store.readData(request)
+            val out = mutableListOf<HrReading>()
+            for (point in response.dataList) {
+                val series = runCatching { point.getValue(DataType.HeartRateType.SERIES_DATA) }.getOrNull()
+                if (!series.isNullOrEmpty()) {
+                    for (item in series) {
+                        val t = item.startTime ?: continue
+                        out.add(HrReading(t, item.heartRate))
+                    }
+                } else {
+                    val hr = runCatching { point.getValue(DataType.HeartRateType.HEART_RATE) }.getOrNull()
+                    val t = point.startTime
+                    if (hr != null && hr > 0f && t != null) out.add(HrReading(t, hr))
+                }
+            }
+            out
+        } catch (e: Exception) {
+            emptyList()
         }
     }
 

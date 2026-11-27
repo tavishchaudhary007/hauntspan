@@ -51,7 +51,9 @@ class PermissionManager @Inject constructor(
     }
 
     suspend fun checkPermissions(): Boolean {
-        _state.value = State.CHECKING
+        // Don't drop out of CONNECTED while re-checking: each sync re-checks, and a brief CHECKING
+        // made Home flip to the first-run screen (no age) and re-started the sync in a loop.
+        if (_state.value != State.CONNECTED) _state.value = State.CHECKING
         return try {
             val store = getStore()
             val granted = store.getGrantedPermissions(requiredPermissions)

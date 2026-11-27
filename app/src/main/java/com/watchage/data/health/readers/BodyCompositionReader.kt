@@ -6,6 +6,7 @@ import com.samsung.android.sdk.health.data.request.DataTypes
 import com.samsung.android.sdk.health.data.request.InstantTimeFilter
 import com.samsung.android.sdk.health.data.request.Ordering
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
@@ -88,6 +89,41 @@ class BodyCompositionReader(private val store: HealthDataStore) {
             )
         } catch (e: Exception) {
             BodyCompositionData()
+        }
+    }
+
+    /**
+     * One lean-mass fraction per day (median of that day's morning readings, else of all that day's
+     * readings), for history charts. Days without a reading are simply absent.
+     */
+    suspend fun readDaily(windowDays: Int): Map<LocalDate, Double> {
+        return try {
+            val zone = ZoneId.systemDefault()
+            val now = Instant.now()
+            val request = DataTypes.BODY_COMPOSITION.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(now.minus(windowDays.toLong(), ChronoUnit.DAYS), now))
+                .setOrdering(Ordering.DESC)
+                .build()
+            val perDay = mutableMapOf<LocalDate, MutableList<Pair<Boolean, Double>>>()
+            for (point in store.readData(request).dataList) {
+                val bodyFat = runCatching { point.getValue(DataType.BodyCompositionType.BODY_FAT) }.getOrNull()
+                val fatFree = runCatching { point.getValue(DataType.BodyCompositionType.FAT_FREE_MASS) }.getOrNull()
+                val weight = runCatching { point.getValue(DataType.BodyCompositionType.WEIGHT) }.getOrNull()
+                val fraction = when {
+                    bodyFat != null && bodyFat > 0f -> (100.0 - bodyFat.toDouble()).coerceIn(10.0, 95.0) / 100.0
+                    fatFree != null && weight != null && weight > 0f -> (fatFree / weight).toDouble().coerceIn(0.10, 0.95)
+                    else -> null
+                } ?: continue
+                val local = point.startTime.atZone(zone)
+                perDay.getOrPut(local.toLocalDate()) { mutableListOf() }.add((local.hour in 5..11) to fraction)
+            }
+            perDay.mapValues { (_, readings) ->
+                val chosen = readings.filter { it.first }.ifEmpty { readings }.map { it.second }.sorted()
+                val m = chosen.size / 2
+                if (chosen.size % 2 == 0) (chosen[m - 1] + chosen[m]) / 2.0 else chosen[m]
+            }
+        } catch (e: Exception) {
+            emptyMap()
         }
     }
 }

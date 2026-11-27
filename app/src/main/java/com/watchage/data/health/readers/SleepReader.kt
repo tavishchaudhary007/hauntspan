@@ -18,7 +18,15 @@ import kotlin.math.min
 data class SleepData(
     val avgDurationHours: Double? = null,
     val sleepRegularityIndex: Double? = null,
-    val validNightsCount: Int = 0
+    val validNightsCount: Int = 0,
+    /** Raw sleep sessions (start, end). The engine uses them to find night heart-rate spikes. */
+    val sessions: List<Pair<Instant, Instant>> = emptyList()
+)
+
+/** Raw sleep sessions and the rolling 14-day SRI per day, for history charts. */
+data class SleepHistory(
+    val sessions: List<Pair<Instant, Instant>> = emptyList(),
+    val sriByDate: Map<LocalDate, Double> = emptyMap()
 )
 
 internal data class InternalSleepStage(
@@ -126,7 +134,8 @@ class SleepReader(private val store: HealthDataStore) {
             SleepData(
                 avgDurationHours = medianDurationHours,
                 sleepRegularityIndex = sri,
-                validNightsCount = sessionDurations.size
+                validNightsCount = sessionDurations.size,
+                sessions = internalSessions.map { it.startTime to it.endTime }
             )
         } catch (e: Exception) {
             SleepData()
@@ -186,6 +195,74 @@ class SleepReader(private val store: HealthDataStore) {
         } catch (e: Exception) {
             emptyMap()
         }
+    }
+
+    /**
+     * Raw sleep sessions for the last [windowDays] days, plus the rolling 14-day Sleep Regularity
+     * Index at the end of each of those days (SPEC Sec 2.6). Used for per-day history charts.
+     */
+    suspend fun readHistory(windowDays: Int): SleepHistory {
+        return try {
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now(zone)
+            val firstDay = today.minusDays(windowDays.toLong())
+            val loadStart = firstDay.minusDays(SRI_WINDOW_DAYS.toLong()).atStartOfDay(zone).toInstant()
+            val sessions = loadSessions(loadStart, Instant.now())
+
+            val sriByDate = mutableMapOf<LocalDate, Double>()
+            var day = firstDay
+            while (!day.isAfter(today)) {
+                val windowStart = day.minusDays(SRI_WINDOW_DAYS.toLong() - 1).atStartOfDay(zone).toInstant()
+                val windowEnd = day.plusDays(1).atStartOfDay(zone).toInstant()
+                val inWindow = sessions.filter { it.endTime > windowStart && it.startTime < windowEnd }
+                if (inWindow.isNotEmpty()) {
+                    computeSri(inWindow, windowStart, SRI_WINDOW_DAYS)?.let { sriByDate[day] = it }
+                }
+                day = day.plusDays(1)
+            }
+            SleepHistory(
+                sessions = sessions.filter { it.startTime >= firstDay.atStartOfDay(zone).toInstant() }
+                    .map { it.startTime to it.endTime },
+                sriByDate = sriByDate
+            )
+        } catch (e: Exception) {
+            SleepHistory()
+        }
+    }
+
+    private suspend fun loadSessions(start: Instant, end: Instant): List<InternalSleepSession> {
+        val request = DataTypes.SLEEP.readDataRequestBuilder
+            .setInstantTimeFilter(InstantTimeFilter.of(start, end))
+            .setOrdering(Ordering.DESC)
+            .build()
+        val response: DataResponse<HealthDataPoint> = store.readData(request)
+        val out = mutableListOf<InternalSleepSession>()
+        for (point in response.dataList) {
+            val sessions = runCatching { point.getValue(DataType.SleepType.SESSIONS) }.getOrNull()
+            if (!sessions.isNullOrEmpty()) {
+                for (session in sessions) {
+                    val sStart = session.startTime ?: continue
+                    val sEnd = session.endTime ?: sStart
+                    val stages = session.stages?.mapNotNull { stage ->
+                        val stStart = stage.startTime ?: return@mapNotNull null
+                        val stEnd = stage.endTime ?: return@mapNotNull null
+                        InternalSleepStage(stStart, stEnd, stage.stage == DataType.SleepType.StageType.AWAKE)
+                    } ?: emptyList()
+                    val durationMs = session.duration?.toMillis() ?: Duration.between(sStart, sEnd).toMillis()
+                    out.add(InternalSleepSession(sStart, sEnd, durationMs, stages))
+                }
+            } else {
+                val sStart = point.startTime ?: continue
+                val sEnd = point.endTime ?: sStart
+                out.add(InternalSleepSession(sStart, sEnd, Duration.between(sStart, sEnd).toMillis(), emptyList()))
+            }
+        }
+        return out
+    }
+
+    private companion object {
+        /** Rolling Sleep Regularity Index window (SPEC Sec 2.6: last 14 days). */
+        const val SRI_WINDOW_DAYS = 14
     }
 
     private fun computeSri(sessions: List<InternalSleepSession>, startInstant: Instant, windowDays: Int): Double? {
