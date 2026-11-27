@@ -1,0 +1,15 @@
+# Hauntspan Ghost Doctor Worker (spec .kiro/specs/ghost-doctor-worker)
+# Deploy from this folder:  npx wrangler deploy
+# Secrets (never in this file):  npx wrangler secret put GEMINI_API_KEY   and   npx wrangler secret put APP_TOKEN
+name = "ghost-doctor"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[observability]
+enabled = true   # error logs only; the worker never logs request bodies
+
+# If the error logs show "location_not_supported" (Gemini refuses some Cloudflare locations),
+# uncomment these two lines and deploy again, so the Worker runs near Google's servers instead.
+# [placement]
+# mode = "smart"

@@ -21,12 +21,21 @@ class GhostDoctorClientTest {
             isFullyCalibrated = true
         )
 
-        val narration = client.fetchNarration(mockComputed)
+        val narration = client.fetchNarration(mockComputed, url = "")
         assertNotNull(narration)
         assertTrue(narration.contains("Ghost Doctor", ignoreCase = true))
         assertTrue(narration.contains("35.0"))
         assertTrue(narration.contains("33.0–37.0"))
         assertTrue(narration.contains("1.00×"))
+
+        val failing = GhostDoctorClient(
+            OkHttpClient.Builder().addInterceptor(okhttp3.Interceptor { throw java.io.IOException("offline") }).build()
+        )
+        val unreachableNarration = failing.fetchNarration(mockComputed, url = "https://ghost.example/")
+        assertNotNull(unreachableNarration)
+        assertTrue(unreachableNarration.startsWith(GhostDoctorClient.LOST_SIGNAL))
+        assertTrue(unreachableNarration.contains("Ghost Doctor", ignoreCase = true))
+        assertTrue(unreachableNarration.contains("35.0"))
     }
 
     @Test

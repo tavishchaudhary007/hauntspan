@@ -1,0 +1,1 @@
+{ "private": true, "type": "module", "description": "Only so Node treats worker.js as an ES module in the local test. No dependencies." }

@@ -1,0 +1,9 @@
+# Copy to local.properties (git-ignored) and fill in. Never commit the real values.
+sdk.dir=C\:\\Users\\YOU\\AppData\\Local\\Android\\Sdk
+
+# Ghost Doctor Cloudflare Worker (see README, "Deploy the ghost doctor")
+GHOST_DOCTOR_URL=https://ghost-doctor.YOUR-SUBDOMAIN.workers.dev/
+GHOST_DOCTOR_TOKEN=paste-the-same-long-random-string-you-set-as-APP_TOKEN
+
+# Only for the optional local dev proxy (tools/start_ghost_doctor_proxy.py). Not used by the app.
+GEMINI_API_KEY=

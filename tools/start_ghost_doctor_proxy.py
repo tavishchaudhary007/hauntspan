@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """
-Local Ghost Doctor Proxy Server (Kiroween 2026).
-Forwards health summary JSON to Google Gemini API (gemini-2.0-flash / gemini-1.5-flash)
-and returns creepy ghost-doctor narration for the Watch Age Android app.
+Local Ghost Doctor proxy - OPTIONAL DEV TOOL ONLY (Kiroween 2026).
+
+The app no longer uses this: it talks HTTPS to the Cloudflare Worker (worker/ghost_doctor/worker.js).
+This runs the original Python ghost doctor (lambda/ghost_doctor) on your PC, so you can try prompt
+changes locally (POST to http://127.0.0.1:8080/ghost, for example with the JSON files in
+worker/ghost_doctor/samples) before porting them to the Worker.
 
 Usage:
-  python scripts/start_ghost_doctor_proxy.py --key YOUR_GEMINI_API_KEY
-  # or set environment variable:
-  # $env:GEMINI_API_KEY="YOUR_KEY"
-  # python scripts/start_ghost_doctor_proxy.py
-
-Connecting from phone:
-  adb reverse tcp:8080 tcp:8080
+  python tools/start_ghost_doctor_proxy.py --key YOUR_GEMINI_API_KEY
+  # or set GEMINI_API_KEY in the environment or in local.properties
 """
 import sys
 import os
@@ -75,7 +73,7 @@ def load_key_from_local_properties() -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Watch Age Ghost Doctor Proxy")
+    parser = argparse.ArgumentParser(description="Hauntspan Ghost Doctor Proxy")
     parser.add_argument("--port", type=int, default=8080, help="Port to listen on (default: 8080)")
     parser.add_argument("--key", type=str, default="", help="Gemini API Key (or set GEMINI_API_KEY env var)")
     args = parser.parse_args()
@@ -89,11 +87,9 @@ def main():
         os.environ["GEMINI_API_KEY"] = api_key
         print("\n🔮 GEMINI_API_KEY detected. Ghost Doctor is ready to consult the spirits!")
 
-    server_address = ("", args.port)
+    server_address = ("127.0.0.1", args.port)   # this PC only
     httpd = ThreadingHTTPServer(server_address, GhostDoctorHandler)
-    print(f"👻 Ghost Doctor Proxy running on http://127.0.0.1:{args.port}/ghost")
-    print(f"👉 For USB testing on real Android phone, run:")
-    print(f"   adb reverse tcp:{args.port} tcp:{args.port}\n")
+    print(f"👻 Ghost Doctor dev proxy running on http://127.0.0.1:{args.port}/ghost (local testing only)\n")
 
     try:
         httpd.serve_forever()

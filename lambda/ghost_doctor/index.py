@@ -9,6 +9,8 @@ import os
 import urllib.request
 import urllib.error
 
+from ghost_chat import handle_chat
+
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
 FALLBACK_MODEL_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
 
@@ -79,6 +81,9 @@ def handler(event, context):
         body = json.loads(event.get("body", "{}"))
     except (json.JSONDecodeError, TypeError):
         return {"statusCode": 400, "body": json.dumps({"error": "Invalid JSON body"})}
+
+    if body.get("action") == "chat":
+        return handle_chat(body, api_key, (GEMINI_URL, FALLBACK_MODEL_URL))
 
     prompt = build_prompt(body)
 

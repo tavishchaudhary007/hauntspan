@@ -4,7 +4,7 @@ Description: Watch Age — Ghost Doctor Lambda (Kiroween 2026)
 
 Globals:
   Function:
-    Timeout: 15
+    Timeout: 30
     Runtime: python3.12
     MemorySize: 256
     Environment:

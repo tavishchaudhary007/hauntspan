@@ -29,14 +29,17 @@ class GhostDoctorClient @Inject constructor(
     private val json = "application/json; charset=utf-8".toMediaType()
 
     /**
-     * Sends a weekly summary to the Ghost Doctor Lambda or local proxy.
-     * Returns the creepy narration string from Gemini via the proxy,
-     * or falls back to the rich dynamic offline template when unreachable.
+     * Sends a weekly summary to the Ghost Doctor Worker (HTTPS, with the app token).
+     * Returns the creepy narration string from Gemini, or the rich dynamic offline template:
+     * plain when no Worker is set up, with the "lost signal" line when the call fails.
      */
-    fun fetchNarration(result: AgeResult.Computed): String {
-        val url = BuildConfig.GHOST_DOCTOR_URL.trim()
-        if (url.isBlank() || !url.startsWith("http")) {
-            logD("GHOST_DOCTOR_URL is blank or not http ($url), using offline template")
+    fun fetchNarration(
+        result: AgeResult.Computed,
+        url: String = BuildConfig.GHOST_DOCTOR_URL.trim(),
+        token: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim()
+    ): String {
+        if (!isUsable(url)) {
+            logD("GHOST_DOCTOR_URL is blank or not https, using offline template")
             return offlineFallback(result)
         }
 
@@ -52,23 +55,74 @@ class GhostDoctorClient @Inject constructor(
             val body = gson.toJson(payload).toRequestBody(json)
             val request = Request.Builder()
                 .url(url)
+                .header(TOKEN_HEADER, token)
                 .post(body)
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    logW("Ghost Doctor proxy returned HTTP ${response.code}")
-                    return offlineFallback(result)
+                    logW("Ghost Doctor returned HTTP ${response.code}")
+                    return lostSignal(offlineFallback(result))
                 }
-                val responseBody = response.body?.string() ?: return offlineFallback(result)
+                val responseBody = response.body?.string() ?: return lostSignal(offlineFallback(result))
                 val parsed = gson.fromJson(responseBody, GhostDoctorResponse::class.java)
-                parsed.message?.ifBlank { null } ?: offlineFallback(result)
+                parsed.message?.ifBlank { null } ?: lostSignal(offlineFallback(result))
             }
         } catch (e: Exception) {
-            logW("Ghost Doctor network call failed ($url): ${e.message}", e)
-            offlineFallback(result)
+            logW("Ghost Doctor network call failed: ${e.message}", e)
+            lostSignal(offlineFallback(result))
         }
     }
+
+    /**
+     * Q&A chat: sends the question, recent messages and the computed summary JSON
+     * to the Lambda chat action. Returns a short template reply on error or offline.
+     */
+    fun askGhostDoctor(
+        question: String,
+        history: List<ChatTurn>,
+        result: AgeResult.Computed,
+        url: String = BuildConfig.GHOST_DOCTOR_URL.trim(),
+        token: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim()
+    ): String {
+        if (!isUsable(url)) return chatFallback(result)
+        return try {
+            val body = gson.toJson(buildGhostChatRequest(question, history, result)).toRequestBody(json)
+            val request = Request.Builder().url(url).header(TOKEN_HEADER, token).post(body).build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    logW("Ghost chat returned HTTP ${response.code}")
+                    return chatLostSignal(result)
+                }
+                val text = response.body?.string() ?: return chatLostSignal(result)
+                gson.fromJson(text, GhostDoctorResponse::class.java).message?.ifBlank { null }
+                    ?: chatLostSignal(result)
+            }
+        } catch (e: Exception) {
+            logW("Ghost chat call failed: ${e.message}", e)
+            chatLostSignal(result)
+        }
+    }
+
+    /** Only an https URL is used: the Worker is HTTPS, and cleartext traffic is off in the manifest. */
+    private fun isUsable(url: String) = url.startsWith("https://")
+
+    /** The template reply when the Worker could not be reached, with the lost-signal line first. */
+    fun lostSignal(template: String): String = "$LOST_SIGNAL\n\n$template"
+
+    /** Chat reply when the Worker could not be reached. */
+    fun chatLostSignal(result: AgeResult.Computed): String = "$LOST_SIGNAL ${chatFallback(result)}"
+
+    /** Short offline reply for the chat. Uses only the computed numbers. */
+    fun chatFallback(result: AgeResult.Computed): String =
+        "👻 The spirits are quiet right now, mortal. My last reading: age " +
+            "${result.weeklyAge.format(1)} (likely ${result.rangeLow.format(1)}–${result.rangeHigh.format(1)}), " +
+            "pace ${result.paceOfAging.format(2)}×. Ask me again in a moment."
+
+    /** Chat reply while the user is still calibrating. */
+    fun chatCalibrating(daysAvailable: Int): String =
+        "👻 The mist is thick, mortal. I have $daysAvailable of ${com.watchage.Evidence.MIN_DATA_DAYS} days of data, so I cannot answer yet. " +
+            "Wear your watch daily and ask again."
 
     /**
      * Spectral narration when the user is still calibrating (< 21 days of data).
@@ -173,4 +227,10 @@ class GhostDoctorClient @Inject constructor(
     }
 
     private fun Double.format(decimals: Int) = "%.${decimals}f".format(this)
+
+    companion object {
+        /** Header the Worker checks against its APP_TOKEN secret (spec ghost-doctor-worker GDW-1.4). */
+        const val TOKEN_HEADER = "X-App-Token"
+        const val LOST_SIGNAL = "The spirits lost signal. Your data never left your phone."
+    }
 }
