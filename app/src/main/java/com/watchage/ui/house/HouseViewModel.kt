@@ -4,10 +4,17 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.watchage.CHRONOLOGICAL_AGE_KEY
+import com.watchage.DEMO_MODE_KEY
+import com.watchage.wear.WatchSync
+import com.watchage.wear.shared.WatchSummary
+import kotlin.math.roundToInt
 import com.watchage.data.HealthRepository
 import com.watchage.dataStore
+import com.watchage.data.db.HealthSnapshot
 import com.watchage.engine.AgeResult
 import com.watchage.network.GhostDoctorClient
+import com.watchage.ui.house.stage.StageSignals
+import com.watchage.ui.house.stage.buildStageSignals
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +32,11 @@ data class HouseUiState(
     val chronologicalAge: Double = 19.0,
     val showAgeEditDialog: Boolean = false,
     val hasGoodWorkoutToday: Boolean = false,
-    val hasElevatedSleepingRhr: Boolean = false
+    val hasElevatedSleepingRhr: Boolean = false,
+    /** Lamps flicker / ghosts / sunrise for the haunted stage. Derived by the engine rules. */
+    val stageSignals: StageSignals = StageSignals(),
+    /** Stored history, for the metric cards. */
+    val snapshots: List<HealthSnapshot> = emptyList()
 )
 
 @HiltViewModel
@@ -65,8 +76,11 @@ class HouseViewModel @Inject constructor(
                     ageResult = result,
                     chronologicalAge = configuredAge,
                     hasGoodWorkoutToday = goodWorkout,
-                    hasElevatedSleepingRhr = elevatedRhr
+                    hasElevatedSleepingRhr = elevatedRhr,
+                    stageSignals = buildStageSignals(snapshots, goodWorkout, elevatedRhr),
+                    snapshots = snapshots
                 )
+                syncWatch(result, _uiState.value.stageSignals)
             }
         }
 
@@ -75,6 +89,27 @@ class HouseViewModel @Inject constructor(
             if (repository.snapshotCount() < 21) {
                 syncHealthData()
             }
+        }
+    }
+
+    /** Sync step for the watch (spec wear WR-2): the summary only, after each age or night update. */
+    private fun syncWatch(result: AgeResult, signals: StageSignals) {
+        val r = result as? AgeResult.Computed ?: return
+        viewModelScope.launch {
+            val demo = runCatching { context.dataStore.data.map { it[DEMO_MODE_KEY] ?: false }.first() }.getOrDefault(false)
+            WatchSync.push(
+                context,
+                WatchSummary(
+                    age = r.weeklyAge.roundToInt(),
+                    rangeLow = r.rangeLow.roundToInt(),
+                    rangeHigh = r.rangeHigh.roundToInt(),
+                    pace = r.paceOfAging,
+                    ghostCount = signals.ghostReasons.size,
+                    badNight = signals.badSleep,
+                    demo = demo,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
         }
     }
 
@@ -107,7 +142,7 @@ class HouseViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isSyncing = true)
             runCatching {
-                repository.syncFromHealth(60)
+                repository.syncFromHealth(com.watchage.Evidence.TRENDS_MAX_DAYS)
             }
             _uiState.value = _uiState.value.copy(isSyncing = false)
         }

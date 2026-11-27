@@ -1,61 +1,77 @@
 {
+  "scene": "pumpkin",
   "frame": [
     1440,
     1500
   ],
-  "hazeScale": 0.5,
-  "lamp": [
-    720.0,
-    261.1584663391113
-  ],
-  "aim": [
-    720.0,
-    1067.3205703496933
-  ],
-  "plinth": {
-    "cx": 720.0,
-    "cy": 1097.2564369440079,
-    "rx": 338.7540936470032,
-    "ry": 396.65002143010497
-  },
+  "scale": 1.0,
   "crops": {
     "l": [
-      400,
-      752,
-      732,
-      1440
+      80,
+      224,
+      816,
+      1408
     ],
     "r": [
-      708,
-      752,
-      1040,
-      1440
+      624,
+      224,
+      1360,
+      1408
     ]
   },
-  "overlap": 24,
+  "middleX": 720.0,
+  "pumpkinCentre": [
+    720.0,
+    774.3697464466095
+  ],
+  "pumpkinRadiusPx": 598.8302421569824,
+  "pxPerMetre": 350.68153381347656,
   "files": [
-    "base_L.webp",
-    "crop_l_0_L.webp",
-    "crop_l_1_L.webp",
-    "crop_l_2_L.webp",
-    "crop_l_3_L.webp",
-    "crop_l_4_L.webp",
-    "crop_l_5_L.webp",
-    "crop_l_6_L.webp",
-    "crop_l_7_L.webp",
-    "crop_l_8_L.webp",
-    "crop_l_9_L.webp",
-    "crop_r_0_L.webp",
-    "crop_r_1_L.webp",
-    "crop_r_2_L.webp",
-    "crop_r_3_L.webp",
-    "crop_r_4_L.webp",
-    "crop_r_5_L.webp",
-    "crop_r_6_L.webp",
-    "crop_r_7_L.webp",
-    "crop_r_8_L.webp",
-    "crop_r_9_L.webp",
-    "haze_L.webp",
+    "body.webp",
+    "body_glow.webp",
+    "digit_l_0.webp",
+    "digit_l_0_glow.webp",
+    "digit_l_1.webp",
+    "digit_l_1_glow.webp",
+    "digit_l_2.webp",
+    "digit_l_2_glow.webp",
+    "digit_l_3.webp",
+    "digit_l_3_glow.webp",
+    "digit_l_4.webp",
+    "digit_l_4_glow.webp",
+    "digit_l_5.webp",
+    "digit_l_5_glow.webp",
+    "digit_l_6.webp",
+    "digit_l_6_glow.webp",
+    "digit_l_7.webp",
+    "digit_l_7_glow.webp",
+    "digit_l_8.webp",
+    "digit_l_8_glow.webp",
+    "digit_l_9.webp",
+    "digit_l_9_glow.webp",
+    "digit_r_0.webp",
+    "digit_r_0_glow.webp",
+    "digit_r_1.webp",
+    "digit_r_1_glow.webp",
+    "digit_r_2.webp",
+    "digit_r_2_glow.webp",
+    "digit_r_3.webp",
+    "digit_r_3_glow.webp",
+    "digit_r_4.webp",
+    "digit_r_4_glow.webp",
+    "digit_r_5.webp",
+    "digit_r_5_glow.webp",
+    "digit_r_6.webp",
+    "digit_r_6_glow.webp",
+    "digit_r_7.webp",
+    "digit_r_7_glow.webp",
+    "digit_r_8.webp",
+    "digit_r_8_glow.webp",
+    "digit_r_9.webp",
+    "digit_r_9_glow.webp",
+    "floor.webp",
+    "floor_glow.webp",
+    "floor_shadow.webp",
     "mask_l_0.webp",
     "mask_l_1.webp",
     "mask_l_2.webp",
@@ -76,6 +92,5 @@
     "mask_r_7.webp",
     "mask_r_8.webp",
     "mask_r_9.webp"
-  ],
-  "blackThreshold": 2
+  ]
 }

@@ -1,232 +1,198 @@
 package com.watchage.ui.house
 
-import androidx.compose.animation.core.*
+import com.watchage.ui.components.LocalBottomBarPadding
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.watchage.Evidence
 import com.watchage.engine.AgeResult
-import com.watchage.ui.theme.*
-import kotlin.math.abs
+import com.watchage.engine.MetricFreshness
+import com.watchage.engine.MetricKeys
+import com.watchage.engine.MetricSeriesBuilder
+import com.watchage.engine.MetricValue
+import com.watchage.engine.NightSignals
+import com.watchage.ui.AppControls
+import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.MetricCatalog
+import com.watchage.ui.components.MetricInfo
+import com.watchage.ui.components.StateChip
+import com.watchage.ui.components.TagChip
+import com.watchage.ui.components.formatYears
+import com.watchage.ui.house.stage.HauntedStage
+import com.watchage.ui.theme.MetricState
+import com.watchage.ui.theme.Premium
+import com.watchage.ui.theme.PremiumType
+import kotlin.math.roundToInt
 
+private const val EM_DASH = "\u2014"
+
+/**
+ * Home. Top half: the stage (3D age on a plinth, lamps, ghosts). Bottom half: the ghost doctor
+ * and one card per metric. Before anything is connected: an empty stage with two buttons.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HouseScreen(
-    onNavigateToProbe: () -> Unit = {},
+    controls: AppControls,
+    onNavigateToGhostChat: () -> Unit = {},
+    onOpenMetric: (String) -> Unit = {},
     viewModel: HouseViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
 
     if (pullToRefreshState.isRefreshing) {
-        LaunchedEffect(true) {
-            viewModel.syncHealthData()
-        }
+        LaunchedEffect(true) { viewModel.syncHealthData() }
     }
-
     LaunchedEffect(state.isSyncing) {
-        if (state.isSyncing) {
-            pullToRefreshState.startRefresh()
-        } else {
-            pullToRefreshState.endRefresh()
-        }
+        if (state.isSyncing) pullToRefreshState.startRefresh() else pullToRefreshState.endRefresh()
     }
 
-    // Sunrise background transition when a good workout occurred (SPEC Sec 8.4)
-    val backgroundBrush = if (state.hasGoodWorkoutToday) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color(0xFF2C1608), // dawn amber glow
-                Color(0xFF1E1018), // twilight purple
-                HauntedBlack
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(
-                HauntedDarkGray,
-                HauntedBlack
-            )
-        )
+    val firstRun = controls.isFirstRun
+    val result = state.ageResult
+    val ageText: String? = when {
+        firstRun -> EM_DASH
+        result == null -> null
+        result is AgeResult.Computed -> result.weeklyAge.roundToInt().toString()
+        else -> EM_DASH
+    }
+
+    // Heartbeat on open: once per app launch, at last night's sleeping resting heart rate.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val sleepRhr = state.snapshots.sortedBy { it.date }.lastOrNull { it.sleepRhrBpm != null }?.sleepRhrBpm
+    LaunchedEffect(sleepRhr, ageText, firstRun) {
+        if (!firstRun && sleepRhr != null && ageText != null && Heartbeat.claimThisLaunch()) Heartbeat.play(context, sleepRhr)
+    }
+
+    // Cobwebs on the age numbers: more stale rooms, bigger webs.
+    val webLevel = remember(state.snapshots, controls.isDemoMode, firstRun) {
+        if (firstRun) 0f else {
+            val today = MetricFreshness.today(state.snapshots, controls.isDemoMode)
+            MetricFreshness.stageLevel(MetricFreshness.staleRooms(state.snapshots, today))
+        }
     }
 
     Box(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .background(backgroundBrush)
+            .background(Premium.Void)
             .nestedScroll(pullToRefreshState.nestedScrollConnection)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            // Header Bar: Manor Title + Diagnostic / Probe shortcut
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Column(Modifier.fillMaxSize()) {
+            HauntedStage(
+                signals = if (firstRun) com.watchage.ui.house.stage.StageSignals() else state.stageSignals,
+                ageText = ageText,
+                isDemo = controls.isDemoMode,
+                webLevel = webLevel,
+                modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "🏰 Haunted Manor",
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            color = AmberAccent,
-                            fontWeight = FontWeight.Bold
-                        )
+                when {
+                    firstRun -> FirstRunButtons(controls)
+                    result is AgeResult.Computed -> Text(
+                        "likely ${result.rangeLow.roundToInt()} to ${result.rangeHigh.roundToInt()}" +
+                            "  \u00B7  pace ${"%.2f".format(result.paceOfAging)}\u00D7",
+                        style = PremiumType.Body
                     )
-                }
-
-                IconButton(onClick = onNavigateToProbe) {
-                    Icon(
-                        Icons.Default.BugReport,
-                        contentDescription = "Sensor Probe & JSON Export",
-                        tint = AmberAccent.copy(alpha = 0.8f)
+                    result is AgeResult.Insufficient -> Text(
+                        "calibrating  \u00B7  ${result.daysAvailable} of ${Evidence.MIN_DATA_DAYS} days",
+                        style = PremiumType.Body
                     )
+                    else -> Unit
                 }
             }
 
-            if (state.hasGoodWorkoutToday) {
-                Text(
-                    "🌅 Sunrise over the manor: workout target achieved",
-                    color = AmberLight,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            when (val result = state.ageResult) {
-                null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        contentAlignment = Alignment.Center
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    // The rooms sit on a gradient from the stage's purple down to black.
+                    .background(Brush.verticalGradient(listOf(com.watchage.ui.house.stage.StageBackdrop, Color.Black)))
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    // Room for the floating glass bar
+                    .padding(LocalBottomBarPadding.current),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (firstRun) {
+                    FirstRunNote()
+                } else {
+                    GhostDoctorCard(
+                        line = ghostLine(result),
+                        onConsult = { viewModel.fetchGhostDoctor() },
+                        onAsk = onNavigateToGhostChat
+                    )
+                    MetricGrid(state.snapshots, result, state.chronologicalAge, onOpenMetric)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CircularProgressIndicator(color = AmberAccent)
+                        Text("Your age: ${state.chronologicalAge.roundToInt()}", style = PremiumType.Small)
+                        TextButton(onClick = { viewModel.openAgeEditDialog() }) {
+                            Text("Edit", color = Premium.Lamp)
+                        }
                     }
-                }
-
-                is AgeResult.Insufficient -> {
-                    InsufficientCard(
-                        result = result,
-                        chronologicalAge = state.chronologicalAge,
-                        onEditAge = { viewModel.openAgeEditDialog() },
-                        onConsultGhost = { viewModel.fetchGhostDoctor() }
-                    )
-                }
-
-                is AgeResult.Computed -> {
-                    // Headline Biological Age + Range + Pace
-                    AgeHeadlineCard(
-                        result = result,
-                        chronologicalAge = state.chronologicalAge,
-                        hasElevatedRhr = state.hasElevatedSleepingRhr,
-                        onEditAge = { viewModel.openAgeEditDialog() }
-                    )
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Text(
-                        "Nine Rooms of the Body Manor",
-                        color = GhostWhite,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        "Flickering lights = sleep disruption • Ghosts = pulse spikes",
-                        color = MutedWhite,
-                        fontSize = 11.sp
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-
-                    // 3x3 Grid of Haunted Manor Rooms
-                    RoomsGrid(result.perMetricYears)
-
-                    Spacer(Modifier.height(16.dp))
-
-                    // Ghost Doctor Button
-                    Button(
-                        onClick = { viewModel.fetchGhostDoctor() },
-                        colors = ButtonDefaults.buttonColors(containerColor = HauntedDarkGray),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, AmberAccent.copy(alpha = 0.4f), RoundedCornerShape(8.dp)),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberAccent)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Consult the Ghost Doctor",
-                            color = GhostWhite,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Spacer(Modifier.height(24.dp))
                 }
             }
         }
 
-        // Ghost Doctor modal dialog
         state.ghostDoctorMessage?.let { msg ->
             GhostDoctorBubble(msg, onDismiss = { viewModel.dismissGhostDoctor() })
         }
-
         if (state.isLoadingGhost) {
             Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.5f)),
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)),
                 contentAlignment = Alignment.Center
             ) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(
-                        Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        CircularProgressIndicator(color = AmberAccent)
-                        Spacer(Modifier.height(12.dp))
-                        Text("Summoning Ghost Doctor…", color = GhostWhite, fontSize = 13.sp)
+                GlassCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = Premium.Lamp, modifier = Modifier.width(24.dp).height(24.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text("The ghost doctor is listening\u2026", style = PremiumType.Body)
                     }
                 }
             }
         }
-
         if (state.showAgeEditDialog) {
             AgeEditDialog(
                 currentAge = state.chronologicalAge,
@@ -234,308 +200,136 @@ fun HouseScreen(
                 onDismiss = { viewModel.dismissAgeEditDialog() }
             )
         }
-
         PullToRefreshContainer(
             state = pullToRefreshState,
             modifier = Modifier.align(Alignment.TopCenter),
-            containerColor = HauntedDarkGray,
-            contentColor = AmberAccent
+            containerColor = Premium.Card,
+            contentColor = Premium.Lamp
         )
     }
 }
 
 @Composable
-private fun InsufficientCard(
-    result: AgeResult.Insufficient,
-    chronologicalAge: Double,
-    onEditAge: () -> Unit,
-    onConsultGhost: () -> Unit = {}
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
-    ) {
-        Column(Modifier.padding(20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("🕯 Calibrating Manor", color = AmberLight, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { onEditAge() }
-                ) {
-                    Text("Age: %.0f".format(chronologicalAge), color = AmberAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.Edit, contentDescription = "Edit Age", tint = AmberAccent, modifier = Modifier.size(14.dp))
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                result.message,
-                color = GhostWhite,
-                fontSize = 14.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { (result.daysAvailable / 21f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(6.dp),
-                color = AmberAccent,
-                trackColor = HauntedGray
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Requires at least 21 days of data and 4 distinct metrics before revealing your biological age.",
-                color = MutedWhite,
-                fontSize = 12.sp
-            )
+private fun FirstRunButtons(controls: AppControls) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(
+            onClick = controls.onGrantAccess,
+            colors = ButtonDefaults.buttonColors(containerColor = Premium.Lamp, contentColor = Premium.Void)
+        ) { Text("Grant Access") }
+        OutlinedButton(
+            onClick = { controls.onSetDemoMode(true) },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Premium.TextPrimary)
+        ) { Text("Try demo mode") }
+    }
+}
 
-            Spacer(Modifier.height(14.dp))
+@Composable
+private fun FirstRunNote() {
+    GlassCard {
+        Text("WELCOME", style = PremiumType.Section)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Hauntspan reads sleep, heart rate, steps and workouts from Samsung Health on this phone. " +
+                "Only summary numbers ever leave it, and only to the ghost doctor. " +
+                "No watch yet? Try demo mode to look around.",
+            style = PremiumType.Body
+        )
+    }
+}
+
+/** One short line for the ghost doctor card: the top notable event. Same events the ghosts show. */
+private fun ghostLine(result: AgeResult?): String = when (result) {
+    is AgeResult.Computed ->
+        result.notableEvents.firstOrNull { NightSignals.isNightEvent(it) }
+            ?: result.notableEvents.firstOrNull()
+            ?: "All quiet in the manor."
+    is AgeResult.Insufficient -> "Still collecting: ${result.daysAvailable} of ${Evidence.MIN_DATA_DAYS} days so far."
+    null -> "The ghost doctor is waking up\u2026"
+}
+
+@Composable
+private fun GhostDoctorCard(line: String, onConsult: () -> Unit, onAsk: () -> Unit) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Text("GHOST DOCTOR", style = PremiumType.Section)
+        Spacer(Modifier.height(6.dp))
+        Text(line, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
-                onClick = onConsultGhost,
-                colors = ButtonDefaults.buttonColors(containerColor = HauntedDarkGray),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, AmberAccent.copy(alpha = 0.4f), RoundedCornerShape(8.dp)),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberAccent)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "Consult the Ghost Doctor",
-                    color = GhostWhite,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "⬇️ Swipe down to refresh Samsung Health data",
-                    color = AmberLight,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Tip: Toggle Demo Mode in the top bar to preview the full manor experience with bundled data.",
-                color = AmberLight.copy(alpha = 0.8f),
-                fontSize = 11.sp
-            )
+                onClick = onConsult,
+                colors = ButtonDefaults.buttonColors(containerColor = Premium.Lamp, contentColor = Premium.Void)
+            ) { Text("Consult") }
+            OutlinedButton(
+                onClick = onAsk,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Premium.TextPrimary)
+            ) { Text("Ask a question") }
         }
     }
 }
 
 @Composable
-private fun AgeHeadlineCard(
-    result: AgeResult.Computed,
-    chronologicalAge: Double,
-    hasElevatedRhr: Boolean,
-    onEditAge: () -> Unit
+private fun MetricGrid(
+    snapshots: List<com.watchage.data.db.HealthSnapshot>,
+    result: AgeResult?,
+    age: Double,
+    onOpen: (String) -> Unit
 ) {
-    // Floating ghost animation when sleeping RHR is high or notable spike (SPEC Sec 8.4)
-    val infiniteTransition = rememberInfiniteTransition(label = "ghostFloat")
-    val ghostOffsetY by infiniteTransition.animateFloat(
-        initialValue = -4f,
-        targetValue = 4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "ghostY"
-    )
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, HauntedGray, RoundedCornerShape(16.dp))
-    ) {
-        Column(Modifier.padding(20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("ESTIMATED EQUIVALENT AGE", color = MutedWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { onEditAge() }
-                ) {
-                    Text("Real Age: %.0f".format(chronologicalAge), color = AmberAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.Edit, contentDescription = "Edit Age", tint = AmberAccent, modifier = Modifier.size(14.dp))
-                }
+    val values = remember(snapshots, age) {
+        MetricKeys.ALL.associateWith { MetricSeriesBuilder.current(it, snapshots, age) }
+    }
+    val years = (result as? AgeResult.Computed)?.perMetricYears
+    Text("THE NINE ROOMS", style = PremiumType.Section)
+    MetricCatalog.all.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            pair.forEach { info ->
+                MetricCard(
+                    info = info,
+                    value = values[info.key] ?: MetricValue(null),
+                    years = years?.get(info.key),
+                    onClick = { onOpen(info.key) },
+                    modifier = Modifier.weight(1f)
+                )
             }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
 
+@Composable
+private fun MetricCard(
+    info: MetricInfo,
+    value: MetricValue,
+    years: Double?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(modifier = modifier, onClick = onClick) {
+        Text(info.room.uppercase(), style = PremiumType.Section)
+        Spacer(Modifier.height(2.dp))
+        Text(info.name, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(info.format(value.value), style = PremiumType.NumberSmall)
+            if (value.value != null && info.unit.isNotEmpty()) {
+                Spacer(Modifier.width(4.dp))
+                Text(info.unit, style = PremiumType.Small)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        if (years != null) {
+            val state = MetricState.forYears(years)
+            Text(formatYears(years), style = PremiumType.Body.copy(color = state.color))
             Spacer(Modifier.height(4.dp))
-
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    Text(
-                        text = "%.0f".format(result.weeklyAge),
-                        fontSize = 58.sp,
-                        fontWeight = FontWeight.Black,
-                        color = AmberAccent
-                    )
-                    Text(
-                        text = "Likely range: %.0f to %.0f".format(result.rangeLow, result.rangeHigh),
-                        fontSize = 14.sp,
-                        color = GhostWhite,
-                        fontWeight = FontWeight.Medium
-                    )
-
-                    if (chronologicalAge < 30.0) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "💡 Risk profile of habits for age %.0f (SPEC §3)".format(chronologicalAge),
-                            fontSize = 11.sp,
-                            color = AmberLight.copy(alpha = 0.9f)
-                        )
-                    }
-                }
-
-                // If ghosts present: show floating ghost indicator
-                if (hasElevatedRhr || (result.perMetricYears["resting_hr"] ?: 0.0) > 0.5) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.offset(y = ghostOffsetY.dp)
-                    ) {
-                        Text("👻", fontSize = 28.sp)
-                        Text("Night Pulse Spikes", color = DangerRedLight, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = HauntedGray, thickness = 0.5.dp)
-            Spacer(Modifier.height(8.dp))
-
-            // Pace of aging
-            val paceLabel = when {
-                result.paceOfAging < 0.95 -> "Decelerating (Rejuvenating)"
-                result.paceOfAging > 1.05 -> "Accelerating"
-                else -> "Steady (1.0× Calendar Pace)"
-            }
-            val paceColor = when {
-                result.paceOfAging < 0.95 -> MutedGreenLight
-                result.paceOfAging > 1.05 -> DangerRedLight
-                else -> GhostWhite
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Pace of Aging:", color = MutedWhite, fontSize = 12.sp)
-                Text("%.2f×  ($paceLabel)".format(result.paceOfAging), color = paceColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
+            StateChip(state)
+        } else {
+            Text("Calibrating", style = PremiumType.Small)
         }
-    }
-}
-
-private data class RoomInfo(
-    val key: String,
-    val roomName: String,
-    val icon: String,
-    val isSleepRoom: Boolean = false
-)
-
-@Composable
-private fun RoomsGrid(perMetricYears: Map<String, Double>) {
-    val rooms = listOf(
-        RoomInfo("sleep_duration", "Bed Chamber", "🛏", isSleepRoom = true),
-        RoomInfo("sleep_consistency", "Clock Tower", "🕰", isSleepRoom = true),
-        RoomInfo("steps", "Grounds", "👟"),
-        RoomInfo("hr_zones_low", "Furnace", "🫁"),
-        RoomInfo("hr_zones_high", "Fire Spire", "🔥"),
-        RoomInfo("strength", "Armory", "⚔️"),
-        RoomInfo("vo2max", "Sanctum", "❤️"),
-        RoomInfo("resting_hr", "Pulse Crypt", "🩺"),
-        RoomInfo("lean_mass", "Crucible", "⚖️")
-    )
-
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.height(300.dp)
-    ) {
-        items(rooms) { room ->
-            val delta = perMetricYears[room.key] ?: 0.0
-            RoomTile(room, delta)
-        }
-    }
-}
-
-@Composable
-private fun RoomTile(room: RoomInfo, delta: Double) {
-    // Bad sleep flicker animation (SPEC Sec 8.4: Bad sleep night -> flickering lights)
-    val isBadSleep = room.isSleepRoom && delta > 0.3
-    val infiniteTransition = rememberInfiniteTransition(label = "lightFlicker")
-    val flickerAlpha by if (isBadSleep) {
-        infiniteTransition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(250, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "flicker"
-        )
-    } else {
-        remember { mutableFloatStateOf(1.0f) }
-    }
-
-    val (bg, border) = when {
-        delta > 1.0 -> DangerRed.copy(alpha = 0.4f) to DangerRedLight
-        delta > 0.1 -> AmberAccent.copy(alpha = 0.25f) to AmberAccent
-        delta < -0.1 -> MutedGreen.copy(alpha = 0.25f) to MutedGreenLight
-        else -> HauntedDarkGray to HauntedGray
-    }
-
-    Box(
-        modifier = Modifier
-            .aspectRatio(1f)
-            .alpha(flickerAlpha)
-            .background(bg, RoundedCornerShape(10.dp))
-            .border(1.dp, border, RoundedCornerShape(10.dp))
-            .padding(6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(room.icon, fontSize = 22.sp)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                room.roomName,
-                fontSize = 10.sp,
-                color = GhostWhite,
-                fontWeight = FontWeight.Medium
-            )
-            val sign = if (delta > 0) "+" else if (delta < 0) "" else "±"
-            Text(
-                "$sign%.1f".format(delta),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (delta > 0.05) DangerRedLight else if (delta < -0.05) MutedGreenLight else MutedWhite
-            )
+        if (value.estimated) {
+            Spacer(Modifier.height(4.dp))
+            TagChip("Estimated")
+        } else if (value.value == null) {
+            Spacer(Modifier.height(4.dp))
+            TagChip("No data yet")
         }
     }
 }
@@ -549,115 +343,67 @@ private fun GhostDoctorBubble(message: String, onDismiss: () -> Unit) {
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center
     ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = HauntedDarkGray),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .padding(24.dp)
-                .border(1.dp, AmberAccent.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                .clickable(enabled = false) {} // consume click
-        ) {
-            Column(
-                Modifier
-                    .padding(20.dp)
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("👻", fontSize = 24.sp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "The Ghost Doctor Whispers…",
-                        color = AmberAccent,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp
-                    )
-                }
+        GlassCard(Modifier.padding(24.dp).clickable(enabled = false) {}) {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                Text("THE GHOST DOCTOR WHISPERS", style = PremiumType.Section)
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    text = message,
-                    color = GhostWhite,
-                    lineHeight = 22.sp,
-                    fontSize = 13.sp
-                )
+                Text(message, style = PremiumType.Body.copy(color = Premium.TextPrimary))
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = AmberAccent),
+                    colors = ButtonDefaults.buttonColors(containerColor = Premium.Lamp, contentColor = Premium.Void),
                     modifier = Modifier.align(Alignment.End),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Depart, Spirit", color = HauntedBlack, fontWeight = FontWeight.Bold)
-                }
+                    shape = RoundedCornerShape(50)
+                ) { Text("Close") }
             }
         }
     }
 }
 
 @Composable
-private fun AgeEditDialog(
-    currentAge: Double,
-    onConfirm: (Double) -> Unit,
-    onDismiss: () -> Unit
-) {
+private fun AgeEditDialog(currentAge: Double, onConfirm: (Double) -> Unit, onDismiss: () -> Unit) {
     var textValue by remember { mutableStateOf("%.0f".format(currentAge)) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HauntedDarkGray,
-        title = {
-            Text("Set Chronological Age", color = AmberAccent, fontWeight = FontWeight.Bold)
-        },
+        containerColor = Premium.Card,
+        title = { Text("Your age", style = PremiumType.Title) },
         text = {
             Column {
-                Text(
-                    "Set your actual age to anchor your biological equivalent age and pace.",
-                    color = GhostWhite,
-                    fontSize = 13.sp
-                )
-                Spacer(Modifier.height(16.dp))
+                Text("Set your real age. The equivalent age and the pace are measured from it.", style = PremiumType.Body)
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = textValue,
-                    onValueChange = {
-                        textValue = it
-                        errorMessage = null
-                    },
-                    label = { Text("Age (years)", color = MutedWhite) },
+                    onValueChange = { textValue = it; errorMessage = null },
+                    label = { Text("Age (years)") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = GhostWhite,
-                        unfocusedTextColor = GhostWhite,
-                        focusedBorderColor = AmberAccent,
-                        unfocusedBorderColor = HauntedGray
+                        focusedTextColor = Premium.TextPrimary,
+                        unfocusedTextColor = Premium.TextPrimary,
+                        focusedBorderColor = Premium.Lamp,
+                        unfocusedBorderColor = Premium.CardEdge,
+                        focusedLabelColor = Premium.Lamp,
+                        unfocusedLabelColor = Premium.TextMuted
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-                errorMessage?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text(it, color = DangerRedLight, fontSize = 11.sp)
-                }
+                errorMessage?.let { Text(it, style = PremiumType.Small.copy(color = Premium.Bad), textAlign = TextAlign.Start) }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     val age = textValue.toDoubleOrNull()
-                    if (age != null && age in 10.0..110.0) {
-                        onConfirm(age)
-                    } else {
-                        errorMessage = "Please enter a valid age between 10 and 110"
-                    }
+                    if (age != null && age in MIN_AGE..MAX_AGE) onConfirm(age)
+                    else errorMessage = "Enter an age between ${MIN_AGE.roundToInt()} and ${MAX_AGE.roundToInt()}"
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = AmberAccent)
-            ) {
-                Text("Save", color = HauntedBlack, fontWeight = FontWeight.Bold)
-            }
+                colors = ButtonDefaults.buttonColors(containerColor = Premium.Lamp, contentColor = Premium.Void)
+            ) { Text("Save") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = MutedWhite)
-            }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Premium.TextSecondary) } }
     )
 }
+
+private const val MIN_AGE = 10.0
+private const val MAX_AGE = 110.0
