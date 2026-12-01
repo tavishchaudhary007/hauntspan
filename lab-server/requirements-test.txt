@@ -1,0 +1,6 @@
+# Local tests with fake models (no GPU): pytest -q
+fastapi==0.115.6
+httpx==0.28.1
+python-multipart==0.0.20
+pytest==8.3.4
+hypothesis==6.122.3

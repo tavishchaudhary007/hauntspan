@@ -1,0 +1,14 @@
+# Never commit weights, renders, uploads or tunnels.
+weights/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.dat
+*.tflite
+*.onnx
+sessions/
+__pycache__/
+.pytest_cache/
+.hypothesis/
+cloudflared*

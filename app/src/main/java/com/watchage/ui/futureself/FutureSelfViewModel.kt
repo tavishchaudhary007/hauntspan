@@ -1,0 +1,504 @@
+package com.watchage.ui.futureself
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.watchage.DEMO_MODE_KEY
+import com.watchage.core.night.NightResult
+import com.watchage.core.night.NightSpikeDetector
+import com.watchage.data.HealthRepository
+import com.watchage.dataStore
+import com.watchage.engine.AgeResult
+import com.watchage.futureself.CallBackend
+import com.watchage.futureself.CallController
+import com.watchage.futureself.CallState
+import com.watchage.futureself.EndReason
+import com.watchage.futureself.FaceMesh
+import com.watchage.futureself.FaceStill
+import com.watchage.futureself.FaceStillAnalyzer
+import com.watchage.futureself.FutureAges
+import com.watchage.futureself.FutureSelfStore
+import com.watchage.futureself.LiveConstants
+import com.watchage.futureself.LiveEvents
+import com.watchage.futureself.LivePrompts
+import com.watchage.futureself.LiveSession
+import com.watchage.futureself.LiveState
+import com.watchage.futureself.LipSync
+import com.watchage.futureself.OfflineLines
+import com.watchage.futureself.OkHttpLiveConnector
+import com.watchage.futureself.Timeline
+import com.watchage.futureself.TimelineLook
+import com.watchage.futureself.audio.MicStream
+import com.watchage.futureself.audio.OfflineVoice
+import com.watchage.futureself.audio.PcmPlayer
+import com.watchage.futureself.gl.AgingRenderer
+import com.watchage.futureself.lab.LabStore
+import com.watchage.network.GhostDoctorClient
+import com.watchage.network.tools.ToolContext
+import com.watchage.network.tools.ToolRegistry
+import com.watchage.requiem.DemoNight
+import com.watchage.requiem.NightReader
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import javax.inject.Inject
+
+enum class Phase { LOADING, CONSENT, CAPTURE, PREPARING, REVEAL, CALL, CALIBRATING, NO_FACE, LAB_SETUP, LAB_CALL, END_CARD }
+
+data class Caption(val fromUser: Boolean, val text: String)
+
+data class FutureUi(
+    val phase: Phase = Phase.LOADING,
+    val looks: Map<Timeline, TimelineLook> = emptyMap(),
+    val timeline: Timeline = Timeline.AS_IS,
+    /** The timeline before the last switch, for the pumpkin's state blend and number relight. */
+    val previous: Timeline = Timeline.AS_IS,
+    /** uptimeMillis of the last switch, 0 when none. */
+    val switchedAt: Long = 0L,
+    val callState: LiveState? = null,
+    val elapsedMs: Long = 0,
+    val captions: List<Caption> = emptyList(),
+    val captionsOn: Boolean = true,
+    val muted: Boolean = false,
+    /** Loudspeaker (on) or earpiece (off). */
+    val speakerOn: Boolean = true,
+    /** The small self-view in the corner. */
+    val cameraOn: Boolean = true,
+    val offline: Boolean = false,
+    val error: String? = null,
+    val ended: EndReason? = null,
+    /** Loading: true while "The Reckoning" plays (skippable), then the calm loop (FSV2-5). */
+    val reckoning: Boolean = false,
+    /** The prepared futures are cached for this photo, so loading is a short loop only. */
+    val cached: Boolean = false,
+    /** Which call the end card closes, so Close returns to the right place. */
+    val endedLab: Boolean = false,
+    val reminderSet: Boolean = false,
+    /** Debug only: play the saved demo call from local files (FSV2-8.4). */
+    val demo: Boolean = false
+)
+
+/** The future-self call (specs future-self-call, future-self-realistic, future-self-v2). */
+@HiltViewModel
+class FutureSelfViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val repository: HealthRepository,
+    private val client: GhostDoctorClient,
+    private val nightReader: NightReader
+) : ViewModel() {
+
+    private val _ui = MutableStateFlow(FutureUi())
+    val ui: StateFlow<FutureUi> = _ui.asStateFlow()
+    private fun set(f: (FutureUi) -> FutureUi) { _ui.value = f(_ui.value) }
+
+    /** The original photo, for the end card and the self-view fallback. */
+    var original: Bitmap? = null; private set
+    /** Built once the still is analysed; reused by every view of the face. */
+    var renderer: AgingRenderer? = null; private set
+    var revealRenderer: AgingRenderer? = null; private set
+    /** A second renderer for the end card (the other future, side by side). */
+    var otherRenderer: AgingRenderer? = null; private set
+
+    private var registry: ToolRegistry? = null
+    private var result: AgeResult.Computed? = null
+    private var session: LiveSession? = null
+    private var player: PcmPlayer? = null
+    private var mic: MicStream? = null
+    private var voice: OfflineVoice? = null
+    private var timer: Job? = null
+    private val captions = ArrayList<Caption>()
+    private var chronological: Double? = null
+    private var prepared = false
+    private var labMode = false
+    private var micOk = false
+
+    /** The realistic call through the lab (spec future-self-realistic). */
+    val lab = LabController(context, viewModelScope, client, { registry }, { result }, { chronological }, { _ui.value.looks }, { renderer })
+    /** True when the lab is configured in this build (Worker URL and token present). */
+    val labConfigured: Boolean get() = lab.lab.configured
+
+    // ---------------------------------------------------------------- the one call (FSV2-1)
+
+    private val backend: CallBackend = object : CallBackend {
+        override fun prepare() { ctl.onPrepared() }          // both futures are built before the call
+        override fun openSession() { if (labMode) openLab() else openDevice() }
+        override fun greet() = Unit                           // LiveSession sends the one opening line itself
+        override fun sendContext(to: Timeline) {
+            val look = _ui.value.looks[to] ?: return
+            if (labMode) lab.switchTimeline(to) else session?.switchTimeline(look)
+        }
+        override fun crossfade(from: Timeline, to: Timeline) {
+            val look = _ui.value.looks[to] ?: return
+            set { it.copy(timeline = to, previous = from, switchedAt = SystemClock.uptimeMillis()) }
+            renderer?.setLook(look.intensity.toFloat(), instant = renderer?.still == true)
+        }
+        override fun closeSession() {
+            if (labMode) lab.endCall()
+            session?.end(EndReason.USER); session = null
+        }
+        override fun stopAudio() {
+            timer?.cancel(); timer = null
+            mic?.stop(); mic = null
+            player?.flush()
+            voice?.stop()
+        }
+        override fun releasePlayers() {
+            player?.release(); player = null
+            voice?.release(); voice = null
+            renderer?.lipSync = null
+            releaseRoute()
+        }
+        override fun showEndCard() { set { it.copy(phase = Phase.END_CARD, callState = LiveState.ENDED, endedLab = labMode) } }
+        override fun pop() = Unit                             // the screen pops after Close
+    }
+
+    private var ctl: CallController = CallController(backend) { SystemClock.elapsedRealtime() }
+
+    // ---------------------------------------------------------------- setup and loading
+
+    fun openLabSetup() { lab.begin(); set { it.copy(phase = Phase.LAB_SETUP) } }
+    fun closeLab() { lab.endCall(); set { it.copy(phase = Phase.REVEAL) } }
+
+    /** Only from the first composition: rotation and recomposition never restart anything (FSV2-1.2). */
+    fun start() {
+        if (_ui.value.phase != Phase.LOADING) return
+        viewModelScope.launch {
+            val next = when {
+                !FutureSelfStore.consented(context) -> Phase.CONSENT
+                !FutureSelfStore.hasPhoto(context) -> Phase.CAPTURE
+                else -> Phase.PREPARING
+            }
+            set { it.copy(phase = next) }
+            if (next == Phase.PREPARING) prepare()
+        }
+    }
+
+    fun agree() = viewModelScope.launch {
+        FutureSelfStore.setConsent(context, true)
+        set { it.copy(phase = if (FutureSelfStore.hasPhoto(context)) Phase.PREPARING else Phase.CAPTURE) }
+        if (_ui.value.phase == Phase.PREPARING) prepare()
+    }
+
+    fun captured(photo: Bitmap) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { FutureSelfStore.save(context, photo) }
+        set { it.copy(phase = Phase.PREPARING) }
+        prepare()
+    }
+
+    fun retake() { endCall(); clearFaces(); set { it.copy(phase = Phase.CAPTURE) } }
+
+    fun deletePhoto() {
+        endCall()
+        FutureSelfStore.delete(context)
+        clearFaces()
+        set { it.copy(phase = Phase.CAPTURE) }
+    }
+
+    private fun clearFaces() { renderer = null; revealRenderer = null; otherRenderer = null; original = null; prepared = false }
+
+    /** The Reckoning was skipped or finished: show the reveal once the futures are ready. */
+    fun reckoningDone() {
+        set { it.copy(reckoning = false) }
+        if (prepared && _ui.value.phase == Phase.PREPARING) set { it.copy(phase = Phase.REVEAL) }
+    }
+
+    /** Ages from the engine, then the still analysed and both futures built. */
+    private suspend fun prepare() {
+        val snapshots = repository.observeAll().first()
+        val chron = snapshots.maxByOrNull { it.date }?.chronologicalAge
+        val ctx = chron?.let { ToolContext(snapshots, it, LocalDate.now(), lastNight = { lastNight() }) }
+        val r = ctx?.result as? AgeResult.Computed
+        if (ctx == null || r == null) { set { it.copy(phase = Phase.CALIBRATING) }; return }
+        chronological = ctx.chronologicalAge
+        val reg = ToolRegistry(ctx)
+        val looks = withContext(Dispatchers.Default) { FutureAges.looks(reg, ctx.chronologicalAge, r) } ?: run {
+            set { it.copy(phase = Phase.CALIBRATING) }; return
+        }
+        registry = reg; result = r
+        val key = photoKey()
+        val cached = key != null && context.dataStore.data.first()[PREPARED_FOR] == key
+        set { it.copy(looks = looks, timeline = Timeline.AS_IS, previous = Timeline.AS_IS, reckoning = !cached, cached = cached) }
+        val built = withContext(Dispatchers.Default) {
+            val photo = FutureSelfStore.load(context) ?: return@withContext null
+            val still = FaceStillAnalyzer.analyze(context, photo) ?: return@withContext null
+            val mesh = context.assets.open("aging/canonical_face_model.obj").use { FaceMesh.parse(it.bufferedReader().readText()) }
+            Triple(photo, still, mesh)
+        }
+        if (built == null) { set { it.copy(phase = Phase.NO_FACE) }; return }
+        val (photo, still, mesh) = built
+        original = photo
+        stillFace = still
+        fun copy() = FaceStill(still.photo, still.landmarks, still.hairMask, still.personMask)
+        renderer = AgingRenderer(still, mesh)
+        revealRenderer = AgingRenderer(copy(), mesh)
+        otherRenderer = AgingRenderer(copy(), mesh)
+        val a = looks.getValue(Timeline.AS_IS); val b = looks[Timeline.FIXED] ?: a
+        renderer!!.setLook(a.intensity.toFloat(), instant = true)
+        revealRenderer!!.setLook(a.intensity.toFloat(), instant = true)
+        otherRenderer!!.setLook(b.intensity.toFloat(), instant = true)
+        if (key != null) context.dataStore.edit { it[PREPARED_FOR] = key }
+        prepared = true
+        if (!_ui.value.reckoning) set { it.copy(phase = Phase.REVEAL) }
+    }
+
+    /** The cache key for prepared futures: the photo file's size and time (the voice lives in the lab). */
+    private fun photoKey(): String? {
+        val f = FutureSelfStore.photoFile(context)
+        return if (f.exists()) "${f.length()}-${f.lastModified()}" else null
+    }
+
+    fun setStill(still: Boolean) { renderer?.still = still; revealRenderer?.still = still; otherRenderer?.still = still }
+
+    private suspend fun lastNight(): NightResult? {
+        val demo = context.dataStore.data.first()[DEMO_MODE_KEY] ?: false
+        if (demo) return NightResult.Ok(DemoNight.spiky)
+        if (nightReader.access() != NightReader.Access.GRANTED) return null
+        return NightSpikeDetector.analyse(nightReader.lastNight())
+    }
+
+    private fun online(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    // ---------------------------------------------------------------- the call
+
+    /**
+     * The one entry to a call. The lab call when it is set up and awake (or demo mode), else the
+     * on-device call, with the candlelight line when the lab was set up but is asleep. A second tap,
+     * a rotation or a recomposition is ignored by the controller (FSV2-1.2).
+     */
+    fun callBest(micAllowed: Boolean) {
+        if (ctl.state == CallState.ENDED) ctl = CallController(backend) { SystemClock.elapsedRealtime() }
+        if (ctl.state != CallState.IDLE) return
+        micOk = micAllowed
+        viewModelScope.launch {
+            val demo = _ui.value.demo && FutureSelfDemo.available(context)
+            labMode = demo || (labConfigured && micAllowed && lab.ready())
+            val wasSetUp = !labMode && labConfigured && lab.hasSession()
+            captions.clear()
+            set { it.copy(phase = if (labMode) Phase.LAB_CALL else Phase.CALL, captions = emptyList(), ended = null, elapsedMs = 0,
+                error = if (wasSetUp) com.watchage.futureself.lab.LabConstants.CANDLELIGHT else null, timeline = Timeline.AS_IS, previous = Timeline.AS_IS, switchedAt = 0L) }
+            if (demo) FutureSelfDemo.install(context)
+            ctl.start()
+        }
+    }
+
+    private fun openLab() {
+        lab.startCall(_ui.value.timeline, demo = _ui.value.demo)
+        route(true)
+        ctl.onLive()
+        startTimer { lab.ui.value.elapsedMs }
+    }
+
+    private fun openDevice() {
+        if (!online() || !client.hasWorker()) {
+            set { it.copy(offline = true, error = if (!online()) LivePrompts.NO_NETWORK else null) }
+            voice = OfflineVoice(context) { }
+            ctl.onLive()
+            startTimer(null)
+            return
+        }
+        if (!micOk) { set { it.copy(error = LivePrompts.NO_MIC) }; return }
+        set { it.copy(offline = false, callState = LiveState.CONNECTING) }
+        viewModelScope.launch {
+            val token = withContext(Dispatchers.IO) { client.liveToken() }
+            val reg = registry
+            if (token == null || reg == null) { set { it.copy(error = LivePrompts.TOKEN_FAILED, callState = LiveState.ENDED) }; return@launch }
+            if (ctl.state != CallState.CONNECTING) return@launch      // hung up while the token was fetched
+            route(_ui.value.speakerOn)
+            val ls = LipSync(sampleRate = LiveConstants.OUTPUT_RATE)
+            val pl = PcmPlayer(LiveConstants.OUTPUT_RATE, ls)
+            player = pl
+            renderer?.lipSync = ls
+            val s = LiveSession(OkHttpLiveConnector(client.http, token), reg, current(), events) { block -> viewModelScope.launch(Dispatchers.Default) { block() } }
+            s.other = _ui.value.looks.entries.firstOrNull { it.key != _ui.value.timeline }?.value
+            session = s
+            s.start()
+            mic = MicStream(onChunk = { buf, n -> s.sendAudio(buf, n) }, onSpeaking = { renderer?.listening = it }).also {
+                if (!it.start(LiveConstants.INPUT_RATE)) set { u -> u.copy(error = LivePrompts.NO_MIC) }
+            }
+            startTimer(null)
+        }
+    }
+
+    /** One timer per call; the controller owns the start time (FSV2-1.3). The cap ends the call. */
+    private fun startTimer(labElapsed: (() -> Long)?) {
+        timer?.cancel()
+        timer = viewModelScope.launch {
+            while (isActive) {
+                val now = SystemClock.elapsedRealtime()
+                session?.tick(now)
+                val e = ctl.elapsedMs()
+                set { it.copy(elapsedMs = e) }
+                if (e >= LiveConstants.CALL_MS && ctl.state == CallState.LIVE) { hangUp(); break }
+                delay(500)
+            }
+        }
+    }
+
+    private val events = object : LiveEvents {
+        override fun onState(state: LiveState) {
+            set { it.copy(callState = state) }
+            if (state == LiveState.LIVE) viewModelScope.launch { ctl.onLive() }
+        }
+        override fun onAudio(pcm: ShortArray) { player?.enqueue(pcm) }
+        override fun onInterrupted() { player?.flush() }
+        override fun onCaption(fromUser: Boolean, text: String) {
+            synchronized(captions) {
+                val last = captions.lastOrNull()
+                if (last != null && last.fromUser == fromUser) captions[captions.size - 1] = last.copy(text = (last.text + " " + text.trim()).trim())
+                else captions += Caption(fromUser, text.trim())
+                while (captions.size > 6) captions.removeAt(0)
+                set { it.copy(captions = captions.toList()) }
+            }
+        }
+        override fun onEnded(reason: EndReason) {
+            set { it.copy(ended = reason, error = if (reason == EndReason.FAILED) LivePrompts.TOKEN_FAILED else if (reason == EndReason.DROPPED) LivePrompts.NO_NETWORK else null) }
+            if (reason == EndReason.TIME) viewModelScope.launch { hangUp() }
+        }
+    }
+
+    private fun current(): TimelineLook = _ui.value.looks.getValue(_ui.value.timeline)
+
+    fun chip(text: String) {
+        if (labMode) { lab.chip(text); return }
+        val s = session
+        if (s != null && s.state == LiveState.LIVE) { s.sendText(text); return }
+        if (_ui.value.offline) {
+            val r = result ?: return; val reg = registry ?: return
+            val line = OfflineLines.line(text, current(), r, reg)
+            events.onCaption(true, text); events.onCaption(false, line)
+            voice?.speak(line) { ls -> renderer?.lipSync = ls }
+        }
+    }
+
+    /** Switch anytime (FSV2-2.6): the controller crossfades and sends the context turn. */
+    fun switchFuture() {
+        val other = _ui.value.looks.keys.firstOrNull { it != _ui.value.timeline } ?: return
+        if (labMode && other !in lab.ui.value.available) return
+        if (!ctl.switchTo(other) && _ui.value.offline) backend.crossfade(_ui.value.timeline, other)
+    }
+
+    fun toggleMute() {
+        if (labMode) { lab.toggleMute(); set { it.copy(muted = lab.ui.value.muted) }; return }
+        val m = !_ui.value.muted; session?.setMute(m); set { it.copy(muted = m) }
+    }
+    fun toggleCaptions() { if (labMode) lab.toggleCaptions(); set { it.copy(captionsOn = !it.captionsOn) } }
+    fun toggleCamera() { if (labMode) lab.toggleCamera(); set { it.copy(cameraOn = !it.cameraOn) } }
+    fun toggleSpeaker() {
+        if (labMode) { lab.toggleSpeaker { route(it) }; return }
+        val on = !_ui.value.speakerOn; route(on); set { it.copy(speakerOn = on) }
+    }
+    fun toggleDemo() { set { it.copy(demo = !it.demo) } }
+
+    /** For The Reckoning: the real numbers. */
+    val realAge: Double? get() = chronological
+    val equivalentAge: Double? get() = result?.weeklyAge
+
+    /** The person's box on screen for the pumpkin placement (FSV2-11.4). */
+    fun personBox(viewW: Float, viewH: Float) = devicePersonBox(stillFace, viewW, viewH)
+    private var stillFace: FaceStill? = null
+
+    /** The end card's one action from best_next_step (FSV2-7). */
+    fun endAction(): String? {
+        val top = registry?.steps()?.firstOrNull()?.takeIf { it.yearsSaved > 0.05 } ?: return null
+        return if (top.habit == com.watchage.network.tools.ToolHabit.SLEEP_DURATION || top.habit == com.watchage.network.tools.ToolHabit.SLEEP_CONSISTENCY)
+            "In bed by 11 tonight. Remind me?" else "Start with ${top.habit.stepText} tomorrow. Remind me?"
+    }
+
+    /** Debug: keep the current lab clips as the demo call. */
+    fun saveDemo() = viewModelScope.launch(Dispatchers.IO) {
+        val n = FutureSelfDemo.saveFromCache(context)
+        set { it.copy(error = if (n > 0) "Saved $n clips as the demo call." else "No lab clips to save yet.") }
+    }
+
+    /** Hang-up: stop audio, release players, show the end card (FSV2-1.4). */
+    fun hangUp() { ctl.hangUp() }
+
+    /** The end card's Close: back to the reveal (the screen pops if the user goes back from there). */
+    fun closeEndCard() {
+        ctl.close()
+        set { it.copy(phase = Phase.REVEAL, captions = emptyList(), error = null, reminderSet = false) }
+    }
+
+    /** The end card's one action (FSV2-7): a local reminder tonight. */
+    fun remind(text: String) {
+        FutureSelfReminder.schedule(context, text)
+        set { it.copy(reminderSet = true) }
+    }
+
+    /** Sends call audio to the loudspeaker or the earpiece. */
+    internal fun route(speaker: Boolean) {
+        val am = context.getSystemService(android.media.AudioManager::class.java) ?: return
+        runCatching {
+            am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                val type = if (speaker) android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                am.availableCommunicationDevices.firstOrNull { it.type == type }?.let { am.setCommunicationDevice(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speaker
+            }
+        }
+    }
+
+    internal fun releaseRoute() {
+        val am = context.getSystemService(android.media.AudioManager::class.java) ?: return
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+            else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
+            am.mode = android.media.AudioManager.MODE_NORMAL
+        }
+    }
+
+    /** Ends without an end card (leaving the screen, deleting data). */
+    fun endCall() {
+        if (ctl.state != CallState.IDLE && ctl.state != CallState.ENDED) {
+            backend.closeSession(); backend.stopAudio(); backend.releasePlayers()
+        }
+        ctl = CallController(backend) { SystemClock.elapsedRealtime() }
+        set { it.copy(callState = null) }
+    }
+
+    /** "Delete my future self" (FSV2-8.3): faces, videos and voice on the phone, and the lab's data. */
+    fun deleteFutureSelf() = lab.deleteAll {
+        endCall()
+        FutureSelfStore.delete(context)
+        FutureSelfDemo.delete(context)
+        clearFaces()
+        viewModelScope.launch { context.dataStore.edit { it.remove(PREPARED_FOR) } }
+        set { it.copy(phase = Phase.CAPTURE) }
+    }
+
+    @Deprecated("Use deleteFutureSelf", ReplaceWith("deleteFutureSelf()"))
+    fun deleteFaceAndVoice() = deleteFutureSelf()
+
+    override fun onCleared() { endCall(); lab.endCall() }
+
+    companion object {
+        private val PREPARED_FOR = stringPreferencesKey("future_self_prepared_for")
+        val DEMO_FLAG = booleanPreferencesKey("future_self_demo")
+    }
+}

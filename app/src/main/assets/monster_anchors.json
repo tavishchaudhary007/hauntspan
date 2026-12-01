@@ -1,0 +1,196 @@
+{
+  "canvas": {
+    "width": 831,
+    "height": 1296,
+    "note": "All layers share this canvas; draw them at the same origin and scale."
+  },
+  "layers_bottom_to_top": [
+    "monster_contact_shadow.png",
+    "monster_base.png",
+    "monster_lungs.png",
+    "monster_heart.png",
+    "monster_eyelids_closed.png"
+  ],
+  "heart": {
+    "bbox": [
+      428,
+      354,
+      480,
+      431
+    ],
+    "pivot": [
+      450,
+      397
+    ]
+  },
+  "lungs": {
+    "bbox": [
+      386,
+      339,
+      505,
+      456
+    ],
+    "pivot": [
+      452,
+      340
+    ],
+    "pivot_note": "top of windpipe, lungs grow outward and down from here"
+  },
+  "eyes": {
+    "left": [
+      412,
+      160
+    ],
+    "right": [
+      465,
+      160
+    ],
+    "eyelid_patch_radius": [
+      24,
+      14
+    ]
+  },
+  "neck_bolts": {
+    "left_tip": [
+      360,
+      222
+    ],
+    "right_tip": [
+      506,
+      222
+    ]
+  },
+  "feet": {
+    "ground_y": 1265,
+    "x_range": [
+      235,
+      604
+    ]
+  },
+  "body_bbox": [
+    173,
+    53,
+    665,
+    1280
+  ],
+  "part_masks": {
+    "brain": {
+      "file": "mask_brain.png",
+      "bbox": [
+        376,
+        53,
+        496,
+        111
+      ],
+      "centroid": [
+        435,
+        86
+      ]
+    },
+    "eyes": {
+      "file": "mask_eyes.png",
+      "bbox": [
+        392,
+        149,
+        485,
+        171
+      ],
+      "centroid": [
+        438,
+        160
+      ]
+    },
+    "neck_bolts": {
+      "file": "mask_neck_bolts.png",
+      "bbox": [
+        353,
+        209,
+        509,
+        235
+      ],
+      "centroid": [
+        424,
+        225
+      ]
+    },
+    "heart": {
+      "file": "mask_heart.png",
+      "bbox": [
+        428,
+        354,
+        480,
+        431
+      ],
+      "centroid": [
+        450,
+        397
+      ]
+    },
+    "lungs": {
+      "file": "mask_lungs.png",
+      "bbox": [
+        386,
+        339,
+        505,
+        456
+      ],
+      "centroid": [
+        446,
+        402
+      ]
+    },
+    "belly": {
+      "file": "mask_belly.png",
+      "bbox": [
+        396,
+        453,
+        494,
+        591
+      ],
+      "centroid": [
+        440,
+        515
+      ]
+    },
+    "wrist_veins": {
+      "file": "mask_wrist_veins.png",
+      "bbox": [
+        590,
+        658,
+        663,
+        748
+      ],
+      "centroid": [
+        634,
+        706
+      ]
+    },
+    "arms": {
+      "file": "mask_arms.png",
+      "bbox": [
+        173,
+        245,
+        665,
+        848
+      ],
+      "centroid": [
+        438,
+        468
+      ]
+    },
+    "legs": {
+      "file": "mask_legs.png",
+      "bbox": [
+        235,
+        658,
+        604,
+        1280
+      ],
+      "centroid": [
+        424,
+        971
+      ]
+    }
+  },
+  "part_masks_note": "White + alpha masks on the shared 831x1296 canvas; alpha = part coverage, feathered 2px."
+}

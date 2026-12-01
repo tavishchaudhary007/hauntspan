@@ -1,0 +1,42 @@
+package com.watchage.futureself
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * The Live API WebSocket over OkHttp (spec future-self-call FS-5.2): the constrained endpoint with the
+ * ephemeral token as `access_token`. Messages can arrive as text or binary frames; both are JSON.
+ */
+class OkHttpLiveConnector(base: OkHttpClient, private val token: String) : LiveConnector {
+    private val client = base.newBuilder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    override fun connect(listener: LiveSocketListener): LiveSocket {
+        val url = LiveConstants.WS_URL + "?access_token=" + URLEncoder.encode(token, "UTF-8")
+        var wrapper: LiveSocket? = null
+        val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                listener.onOpen(wrapper ?: wrap(webSocket).also { wrapper = it })
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = listener.onMessage(bytes.utf8())
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(failed = code != 1000)
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = listener.onClosed(failed = true)
+        })
+        return wrapper ?: wrap(ws).also { wrapper = it }
+    }
+
+    private fun wrap(ws: WebSocket) = object : LiveSocket {
+        override fun send(text: String): Boolean = ws.send(text)
+        override fun close() { ws.close(1000, "bye") }
+    }
+}

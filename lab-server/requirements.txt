@@ -1,0 +1,51 @@
+# Hauntspan lab server (spec future-self-realistic). Installed by lab_server.ipynb into its own
+# Python 3.11 environment (uv), because Colab's Python 3.13 cannot install the model repos' pins
+# (MuseTalk numpy 1.23 / TensorFlow 2.12, LivePortrait numpy 1.26). One set of versions that work
+# together; the model repos themselves are installed with --no-deps.
+# Torch comes from the CUDA 12.4 index: --extra-index-url https://download.pytorch.org/whl/cu124
+torch==2.6.0
+torchvision==0.21.0
+torchaudio==2.6.0
+numpy==1.26.4
+# Server
+fastapi==0.115.6
+uvicorn==0.32.1
+python-multipart==0.0.20
+pydantic==2.10.4
+# Voice: Chatterbox 0.1.2 (its own pins: transformers 4.46.3, diffusers 0.29.0, librosa 0.11.0)
+chatterbox-tts==0.1.2
+transformers==4.46.3
+diffusers==0.29.0
+librosa==0.11.0
+soundfile==0.12.1
+# Face points, segmentation (aging alignment, MuseTalk face box, compositing)
+mediapipe==0.10.21          # brings opencv-contrib-python (one cv2 only, so no separate opencv pin)
+# LivePortrait (requirements_base.txt at 9b294b3, onnxruntime for CUDA 12)
+scipy==1.13.1
+imageio==2.34.2
+imageio-ffmpeg==0.5.1
+lmdb==1.4.1
+tqdm==4.66.4
+rich==13.7.1
+ffmpeg-python==0.2.0
+onnx==1.16.1
+onnxruntime-gpu==1.20.2
+scikit-image==0.24.0
+albumentations==1.4.10
+matplotlib==3.9.0
+tyro==0.8.5
+pykalman==0.9.7
+pyyaml==6.0.1
+pillow==10.4.0
+# MuseTalk v1.5 runtime (no DWPose/mmcv: the face box comes from MediaPipe)
+accelerate==0.28.0
+einops==0.8.1
+omegaconf==2.3.0
+# SAM (StyleGAN2 ops compile at first import)
+ninja==1.11.1.3
+# Chatterbox's watermarker (resemble-perth) imports pkg_resources: uv environments have no setuptools,
+# and setuptools 81+ dropped pkg_resources (github.com/resemble-ai/Perth/issues/7).
+setuptools==80.9.0
+# Weights
+gdown==5.2.0
+huggingface_hub[cli]==0.25.2   # still has cached_download, which diffusers 0.29 may import

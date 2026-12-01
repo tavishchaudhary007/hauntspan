@@ -1,0 +1,119 @@
+"""The real GPU models behind server.Models (spec future-self-realistic FR-A). Loaded once by the
+notebook and kept in GPU memory. Paths come from environment variables set by lab_server.ipynb.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+from aging import Ager
+from composite import Compositor
+from lipsync import LipSyncer
+from motion import Animator
+from voice import load_voice
+
+HERE = Path(__file__).parent
+
+
+def _env(name: str, default: str) -> Path:
+    return Path(os.environ.get(name, default))
+
+
+class RealModels:
+    def __init__(self, ager, voice, animator, lips, comp, gpu: str):
+        self.ager, self.voice_model, self.animator, self.lips, self.comp, self.gpu = ager, voice, animator, lips, comp, gpu
+
+    @classmethod
+    def load(cls) -> "RealModels":
+        import torch
+
+        w = _env("LAB_WEIGHTS", "/content/weights")
+        use_fading = os.environ.get("USE_FADING") == "1"
+        landmarker = w / "face_landmarker.task"
+        ager = Ager(
+            sam_dir=_env("SAM_DIR", "/content/SAM"), sam_ckpt=w / "sam_ffhq_aging.pt", face_landmarker=landmarker,
+            fading_dir=_env("FADING_DIR", "/content/FADING") if use_fading else None,
+            fading_ckpt=(w / "fading_specialized") if use_fading else None,
+        )
+        ov = _env("OPENVOICE_DIR", "/content/OpenVoice/checkpoints_v2")
+        voice = load_voice(ov if ov.exists() else None)
+        animator = Animator(_env("LIVEPORTRAIT_DIR", "/content/LivePortrait"))
+        lips = LipSyncer(_env("MUSETALK_DIR", "/content/MuseTalk"), face_landmarker=landmarker)
+        comp = Compositor(w / "selfie_segmenter.tflite")
+        return cls(ager, voice, animator, lips, comp, torch.cuda.get_device_name(0))
+
+    # ---------------------------------------------------------------- server.Models
+
+    def status(self) -> dict:
+        return {"ready": True, "gpu": self.gpu, "models": {"aging": "FADING" if self.ager.fading_ckpt else "SAM",
+                "voice": type(self.voice_model).__name__, "motion": "LivePortrait", "lipsync": "MuseTalk v1.5",
+                "composite": "MediaPipe selfie (packed alpha)"}, "age_check": not self._age_failed}
+
+    def age(self, photo, chronological, target, out):
+        return self.ager.age(photo, chronological, target, out)
+
+    def voice(self, sample, session_dir):
+        return self.voice_model.embed(sample, session_dir)
+
+    def tts(self, text, voice, timeline, out):
+        return self.voice_model.speak(text, voice, timeline, out)
+
+    def animate(self, face, driving, seconds, out, profile="healthy"):
+        return self.animator.animate(face, driving, seconds, out, profile)
+
+    def lipsync(self, base, start_s, audio, out):
+        return self.lips.lipsync(base, start_s, audio, out)
+
+    def composite(self, person, audio, out):
+        return self.comp.composite(person, audio, out)
+
+    def voice_only(self, idle_composite, start_s, audio, out):
+        """The idle loop from [start_s] with the voice over it (the 90 s timeout path)."""
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1", "-ss", f"{start_s:.2f}", "-i", str(idle_composite),
+                        "-i", str(audio), "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        "-shortest", "-movflags", "+faststart", str(out)], check=True)
+        return out
+
+    def silent_segment(self, idle_composite, start_s, seconds, out):
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start_s:.2f}", "-t", f"{seconds:.2f}", "-i", str(idle_composite),
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(out)], check=True)
+        return out
+
+    def extract_audio(self, video, out):
+        """The voice from the script video (FSV2-4): 24 kHz mono WAV."""
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", "24000", str(out)], check=True)
+        return out
+
+    def duration(self, media):
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(media)],
+                           check=True, capture_output=True, text=True)
+        return float(r.stdout.strip() or 0)
+
+    # ---------------------------------------------------------------- the under-18 check (FSV2-8.5)
+
+    _age_app = None
+    _age_failed = False
+
+    def estimate_age(self, photo):
+        """The face's estimated age from InsightFace's genderage head (buffalo_l; same non-commercial
+        research licence as LivePortrait's InsightFace models). None when it cannot run, and then
+        /health shows age_check false."""
+        if self._age_failed:
+            return None
+        try:
+            import cv2
+            if self._age_app is None:
+                from insightface.app import FaceAnalysis
+                app = FaceAnalysis(name="buffalo_l", allowed_modules=["detection", "genderage"],
+                                   providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                app.prepare(ctx_id=0, det_size=(640, 640))
+                self._age_app = app
+            faces = self._age_app.get(cv2.imread(str(photo)))
+            if not faces:
+                return None
+            big = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
+            return float(big.age)
+        except Exception:      # noqa: BLE001 - never leak details
+            self._age_failed = True
+            return None
