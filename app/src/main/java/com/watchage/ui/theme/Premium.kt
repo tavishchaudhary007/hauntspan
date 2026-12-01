@@ -44,13 +44,20 @@ enum class MetricState(val label: String, val color: Color) {
     }
 }
 
-/** Thin, clean type from the system sans-serif. No brand fonts. */
+/** Type styles. Titles, section headers, captions and chart labels use the spooky fonts (Type.kt); everything else is the system sans-serif. */
 object PremiumType {
     private val sans = FontFamily.SansSerif
 
     val Hero = TextStyle(fontFamily = sans, fontWeight = FontWeight.Thin, fontSize = 40.sp, color = Premium.TextPrimary)
-    val Title = TextStyle(fontFamily = sans, fontWeight = FontWeight.Light, fontSize = 26.sp, color = Premium.TextPrimary)
-    val Section = TextStyle(fontFamily = sans, fontWeight = FontWeight.Normal, fontSize = 12.sp, letterSpacing = 1.6.sp, color = Premium.TextMuted)
+    /** Screen titles: Metal Mania (MonsterDisplay), 28 sp, title case as written. */
+    val Title = TextStyle(fontFamily = MonsterDisplay, fontWeight = FontWeight.Normal, fontSize = 28.sp, lineHeight = 38.sp, letterSpacing = 0.5.sp, color = Premium.TextPrimary)
+    /** Card and dialog titles: Special Elite (LabNotes). */
+    val CardTitle = TextStyle(fontFamily = LabNotes, fontWeight = FontWeight.Normal, fontSize = 18.sp, lineHeight = 26.sp, letterSpacing = 0.sp, color = Premium.TextPrimary)
+    /** Section headers: Special Elite. TextSecondary keeps 4.5:1 over the brightest rays. */
+    val Section = TextStyle(fontFamily = LabNotes, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.4.sp, color = Premium.TextSecondary)
+    /** Short captions and chart labels: Special Elite. */
+    val Caption = TextStyle(fontFamily = LabNotes, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 20.sp, letterSpacing = 0.sp, color = Premium.TextSecondary)
+    val ChartLabel = TextStyle(fontFamily = LabNotes, fontWeight = FontWeight.Normal, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp, color = Premium.TextSecondary)
     val Number = TextStyle(fontFamily = sans, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = Premium.TextPrimary)
     val NumberSmall = TextStyle(fontFamily = sans, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Premium.TextPrimary)
     val Body = TextStyle(fontFamily = sans, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp, color = Premium.TextSecondary)

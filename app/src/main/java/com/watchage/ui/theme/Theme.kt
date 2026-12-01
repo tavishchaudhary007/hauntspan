@@ -32,6 +32,7 @@ private val DarkColorScheme = darkColorScheme(
 fun WatchAgeTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = DarkColorScheme,
+        typography = WatchAgeTypography,
         content = content
     )
 }
