@@ -40,6 +40,8 @@ import com.watchage.ui.components.MetricLineChart
 import com.watchage.ui.components.NightMarkerStrip
 import com.watchage.ui.components.PaceGauge
 import com.watchage.ui.components.rayBackdrop
+import com.watchage.ui.trends.monster.StitchedMonsterSection
+import com.watchage.ui.trends.requiem.RequiemV2Card
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
 
@@ -47,7 +49,7 @@ private val RANGES = listOf(7, 30, 90)
 
 /** Age over time with its range, the pace dial, and a chart per metric with ghost and flicker nights marked. */
 @Composable
-fun TrendsScreen(viewModel: TrendsViewModel = hiltViewModel()) {
+fun TrendsScreen(onOpenMetric: (String) -> Unit = {}, onHaunt: () -> Unit = {}, viewModel: TrendsViewModel = hiltViewModel()) {
     val ui by viewModel.ui.collectAsState()
     var metricKey by remember { mutableStateOf(MetricKeys.SLEEP_DURATION) }
     var days by remember { mutableIntStateOf(RANGES[1]) }
@@ -55,9 +57,8 @@ fun TrendsScreen(viewModel: TrendsViewModel = hiltViewModel()) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Premium.Void)
-            // Light-ray backdrop (spec ray-backdrop), before the scroll so it stays fixed.
-            .rayBackdrop()
+            // Pumpkin-stage purple over the whole page (spec stitched-monster v6), fixed behind the scroll.
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(com.watchage.ui.house.stage.StageBackdrop, androidx.compose.ui.graphics.Color(0xFF1B1021))))
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
             // Room for the floating glass bar
@@ -65,6 +66,13 @@ fun TrendsScreen(viewModel: TrendsViewModel = hiltViewModel()) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Trends", style = PremiumType.Title)
+
+        // Stitched Monster at the top, above the age chart (spec stitched-monster).
+        StitchedMonsterSection(onOpenMetric = onOpenMetric)
+
+        // Heartbeat Requiem: last night as music, below the monster (spec heartbeat-requiem).
+        RequiemV2Card()
+        com.watchage.ui.trends.ghosts.HauntButton(onClick = onHaunt)
 
         GlassCard(Modifier.fillMaxWidth()) {
             Text("EQUIVALENT AGE", style = PremiumType.Section)

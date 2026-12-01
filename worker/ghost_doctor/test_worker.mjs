@@ -5,14 +5,29 @@ import fs from "node:fs";
 import worker from "./worker.js";
 
 const env = { APP_TOKEN: "test-token-0123456789", GEMINI_API_KEY: "fake-key" };
+const LAB_ENV = { ...env, LAB_URL: "https://lab.example.trycloudflare.com/", LAB_TOKEN: "lab-token-xyz" };
 const NARRATION = { age: 31.24, range: "29.0-33.5", pace: 1.023, perMetricYears: { sleep_duration: 1.5, steps: -0.04, vo2max: 0 }, notableEvents: ["late night", "big run"] };
 const CHAT = { action: "chat", question: "  How was my   sleep? ", history: [{ role: "user", text: "hi" }, { role: "ghost", text: "Boo." }], summary: NARRATION };
+
+const TOOLS = {
+  action: "tools",
+  contents: [
+    { role: "user", parts: [{ text: "What if I slept 8 hours?" }] },
+    { role: "model", parts: [{ functionCall: { name: "what_if", args: { changes: [{ habit: "sleep_duration", value: 8 }] } }, thoughtSignature: "sig-1" }] },
+    { role: "user", parts: [{ functionResponse: { name: "what_if", response: { equivalent_age_after: 34.6, equivalent_age_before: 36.7 } } }] },
+  ],
+  tools: [{ functionDeclarations: [{ name: "what_if", description: "d", parameters: { type: "object", properties: {} } }] }],
+  toolConfig: { functionCallingConfig: { mode: "AUTO" } },
+};
 
 let geminiCalls = [];
 let geminiReply = () => ({ ok: true, json: { candidates: [{ content: { parts: [{ text: "The mist parts." }] } }] } });
 globalThis.fetch = async (url, init) => {
-  geminiCalls.push({ url, body: JSON.parse(init.body), headers: init.headers });
+  let body = init.body;
+  if (typeof body === "string") { try { body = JSON.parse(body); } catch { /* raw */ } }
+  geminiCalls.push({ url, body, headers: init.headers, init });
   const r = await geminiReply(url, init);
+  if (r instanceof Response) return r;
   return { ok: r.ok, status: r.status || 200, json: async () => r.json };
 };
 const logs = [];
@@ -104,6 +119,155 @@ const tests = {
     const all = logs.join("\n");
     assert.ok(!all.includes("secret") && !all.includes("fake-key"));
     assert.ok(all.includes("\"route\":\"chat\""));
+  },
+  async "tools: parts, tools and toolConfig pass through unchanged, content comes back unchanged"() {
+    const content = { role: "model", parts: [{ functionCall: { name: "what_if", args: { changes: [{ habit: "sleep_duration", value: 8 }] } }, thoughtSignature: "sig-abc" }] };
+    geminiReply = () => ({ ok: true, json: { candidates: [{ content }] } });
+    geminiCalls = []; logs.length = 0;
+    const log = []; const realLog = console.log; console.log = (...a) => log.push(a.join(" "));
+    let r;
+    try { r = await call(req(TOOLS)); } finally { console.log = realLog; }
+    assert.deepEqual(r, { status: 200, body: { content } });
+    const sent = geminiCalls[0].body;
+    assert.deepEqual(sent.contents, TOOLS.contents);
+    assert.deepEqual(sent.tools, TOOLS.tools);
+    assert.deepEqual(sent.toolConfig, TOOLS.toolConfig);
+    assert.match(sent.systemInstruction.parts[0].text, /must come from a tool result/);
+    assert.equal(logs.length + log.length, 0, "nothing is logged");
+  },
+  async "tools: a failed call logs only the route and error type"() {
+    geminiReply = () => { throw new Error("network"); };
+    logs.length = 0;
+    const r = await call(req(TOOLS));
+    assert.deepEqual(r, { status: 502, body: { error: "ghost unavailable" } });
+    const all = logs.join("\n");
+    assert.ok(all.includes("\"route\":\"tools\""));
+    assert.ok(!all.includes("slept") && !all.includes("sleep_duration") && !all.includes("34.6") && !all.includes("fake-key"));
+  },
+  async "tools: other tool types and unknown part types are refused"() {
+    geminiCalls = [];
+    for (const bad of [
+      { ...TOOLS, tools: [{ googleSearch: {} }] },
+      { ...TOOLS, tools: [{ functionDeclarations: TOOLS.tools[0].functionDeclarations, codeExecution: {} }] },
+      { ...TOOLS, contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data: "x" } }] }] },
+      { ...TOOLS, contents: [{ role: "system", parts: [{ text: "hi" }] }] },
+      { ...TOOLS, toolConfig: { functionCallingConfig: { mode: "SOMETIMES" } } },
+    ]) assert.equal((await call(req(bad))).status, 400);
+    assert.equal(geminiCalls.length, 0);
+  },
+  async "tools: up to 48 KB is accepted, more is 413"() {
+    geminiReply = () => ({ ok: true, json: { candidates: [{ content: { role: "model", parts: [{ text: "ok" }] } }] } });
+    const big = { ...TOOLS, contents: [...TOOLS.contents, { role: "model", parts: [{ text: "y".repeat(3900) }] }, { role: "user", parts: [{ functionResponse: { name: "get_habit_history", response: { values: "z".repeat(20000) } } }] }] };
+    assert.equal((await call(req(big))).status, 200);
+    const huge = { ...TOOLS, contents: [{ role: "user", parts: [{ functionResponse: { name: "x", response: { v: "z".repeat(50000) } } }] }] };
+    assert.equal((await call(req(huge))).status, 413);
+  },
+  async "live_token: single use, short life, locked to the Live model and config; key only in the header"() {
+    geminiCalls = []; logs.length = 0;
+    geminiReply = () => ({ ok: true, json: { name: "auth_tokens/abc123" } });
+    const r = await call(req({ action: "live_token" }));
+    assert.deepEqual(r, { status: 200, body: { token: "auth_tokens/abc123", expiresInSeconds: 480, model: "models/gemini-3.8-live" } });
+    const c = geminiCalls[0];
+    assert.equal(c.url, "https://generativelanguage.googleapis.com/v1beta/auth_tokens");
+    assert.equal(c.headers["x-goog-api-key"], "fake-key");
+    assert.ok(!c.url.includes("fake-key"));
+    assert.equal(c.body.uses, 1);
+    const life = (Date.parse(c.body.expireTime) - Date.now()) / 1000;
+    assert.ok(life > 400 && life <= 480, "a few minutes");
+    assert.ok((Date.parse(c.body.newSessionExpireTime) - Date.now()) / 1000 <= 60);
+    assert.equal(c.body.bidiGenerateContentSetup.model, "models/gemini-3.8-live");
+    assert.deepEqual(c.body.bidiGenerateContentSetup.generationConfig.responseModalities, ["AUDIO"]);
+    assert.equal(c.body.fieldMask, "model,generationConfig");
+    assert.equal(logs.length, 0, "nothing logged");
+  },
+  async "live_token: failure is 502 and logs no token or key"() {
+    logs.length = 0;
+    geminiReply = () => ({ ok: false, status: 403, json: { error: { message: "denied" } } });
+    assert.deepEqual(await call(req({ action: "live_token" })), { status: 502, body: { error: "token unavailable" } });
+    const all = logs.join("\n");
+    assert.ok(all.includes("\"route\":\"live_token\"") && !all.includes("fake-key") && !all.includes("auth_tokens/"));
+  },
+  async "live_token: needs the app token"() {
+    geminiCalls = [];
+    assert.equal((await call(req({ action: "live_token" }, { token: "nope" }))).status, 401);
+    assert.equal(geminiCalls.length, 0);
+  },
+  async "live_token TEXT: text-only output for the realistic call"() {
+    geminiCalls = [];
+    geminiReply = () => ({ ok: true, json: { name: "auth_tokens/t1" } });
+    const r = await call(req({ action: "live_token", modality: "TEXT" }));
+    assert.equal(r.status, 200);
+    assert.deepEqual(geminiCalls[0].body.bidiGenerateContentSetup.generationConfig, { responseModalities: ["TEXT"] });
+  },
+  async "lab: proxies with the lab token, streams the body, hides the lab URL and token"() {
+    geminiCalls = []; logs.length = 0;
+    geminiReply = () => new Response('{"index":0}\n{"done":true}\n', { status: 200, headers: { "content-type": "application/x-ndjson", "x-internal": "secret", "set-cookie": "a=b" } });
+    const resp = await worker.fetch(new Request("https://ghost.example/lab/speak", {
+      method: "POST", headers: { "x-app-token": env.APP_TOKEN, "content-type": "application/json", "cookie": "c=d" },
+      body: JSON.stringify({ session_id: "s".repeat(24), timeline: "as_is", sentences: ["Hi."] }),
+    }), LAB_ENV);
+    assert.equal(resp.status, 200);
+    assert.equal(await resp.text(), '{"index":0}\n{"done":true}\n');
+    assert.equal(resp.headers.get("x-internal"), null);
+    assert.equal(resp.headers.get("set-cookie"), null);
+    const c = geminiCalls[0];
+    assert.equal(c.url, "https://lab.example.trycloudflare.com/speak");
+    assert.equal(c.init.headers.get("x-lab-token"), "lab-token-xyz");
+    assert.equal(c.init.headers.get("x-app-token"), null, "the app token stays at the Worker");
+    assert.equal(c.init.headers.get("cookie"), null);
+    assert.equal(logs.length, 0, "nothing logged");
+  },
+  async "lab: large multipart upload streams through unchanged"() {
+    geminiCalls = [];
+    geminiReply = (url, init) => new Response(init.body, { status: 200 });
+    const big = new Uint8Array(3 * 1024 * 1024).map((_, i) => i % 251);
+    const resp = await worker.fetch(new Request("https://ghost.example/lab/setup", {
+      method: "POST", headers: { "x-app-token": env.APP_TOKEN, "content-type": "multipart/form-data; boundary=x" }, body: big,
+    }), LAB_ENV);
+    const echoed = new Uint8Array(await resp.arrayBuffer());
+    assert.equal(echoed.length, big.length);
+    assert.equal(echoed[1234567], big[1234567]);
+  },
+  async "lab: needs the app token, known routes only, and the secrets"() {
+    geminiCalls = [];
+    const r1 = await worker.fetch(new Request("https://ghost.example/lab/health", { headers: { "x-app-token": "nope" } }), LAB_ENV);
+    assert.equal(r1.status, 401);
+    const r2 = await worker.fetch(new Request("https://ghost.example/lab/admin", { headers: { "x-app-token": env.APP_TOKEN } }), LAB_ENV);
+    assert.equal(r2.status, 404);
+    const r3 = await worker.fetch(new Request("https://ghost.example/lab/clips/" + "s".repeat(24) + "/..%2Fetc.mp4", { headers: { "x-app-token": env.APP_TOKEN } }), LAB_ENV);
+    assert.equal(r3.status, 404);
+    const r4 = await worker.fetch(new Request("https://ghost.example/lab/health", { method: "DELETE", headers: { "x-app-token": env.APP_TOKEN } }), LAB_ENV);
+    assert.equal(r4.status, 404);
+    const r5 = await worker.fetch(new Request("https://ghost.example/lab/health", { headers: { "x-app-token": env.APP_TOKEN } }), env);
+    assert.equal(r5.status, 503);
+    assert.equal(geminiCalls.length, 0);
+  },
+  async "lab: v2 /status forwards only a valid session id, DELETE /data passes"() {
+    geminiCalls = [];
+    geminiReply = (url) => new Response(JSON.stringify({ url: String(url) }), { status: 200, headers: { "content-type": "application/json" } });
+    const h = { "x-app-token": env.APP_TOKEN };
+    const sid = "s".repeat(24);
+    const ok = await worker.fetch(new Request("https://ghost.example/lab/status?session_id=" + sid, { headers: h }), LAB_ENV);
+    assert.equal(ok.status, 200);
+    assert.ok((await ok.json()).url.endsWith("/status?session_id=" + sid));
+    for (const q of ["", "?session_id=a", "?session_id=" + sid + "&x=1", "?other=" + sid]) {
+      const bad = await worker.fetch(new Request("https://ghost.example/lab/status" + q, { headers: h }), LAB_ENV);
+      assert.equal(bad.status, 400, q);
+    }
+    const del = await worker.fetch(new Request("https://ghost.example/lab/data", { method: "DELETE", headers: h }), LAB_ENV);
+    assert.equal(del.status, 200);
+    const getData = await worker.fetch(new Request("https://ghost.example/lab/data", { headers: h }), LAB_ENV);
+    assert.equal(getData.status, 404);
+    const noTok = await worker.fetch(new Request("https://ghost.example/lab/data", { method: "DELETE" }), LAB_ENV);
+    assert.equal(noTok.status, 401);
+  },
+  async "lab: unreachable lab is 502 and logs only the route"() {
+    logs.length = 0;
+    geminiReply = () => { throw new Error("tunnel gone https://lab.example.trycloudflare.com lab-token-xyz"); };
+    const r = await worker.fetch(new Request("https://ghost.example/lab/health", { headers: { "x-app-token": env.APP_TOKEN } }), LAB_ENV);
+    assert.equal(r.status, 502);
+    const all = logs.join("\n");
+    assert.ok(all.includes("\"route\":\"lab\"") && !all.includes("trycloudflare") && !all.includes("lab-token-xyz"));
   },
   async "Gemini call is aborted after the timeout"() {
     geminiReply = (url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))));
