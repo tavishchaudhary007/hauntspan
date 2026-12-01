@@ -104,6 +104,76 @@ class GhostDoctorClient @Inject constructor(
         }
     }
 
+    /** True when a Worker URL is set up (https). */
+    fun hasWorker(url: String = BuildConfig.GHOST_DOCTOR_URL.trim()): Boolean = isUsable(url)
+
+    /**
+     * One function-calling turn (spec ghost-doctor-tools GDT-1.2): sends the contents (text,
+     * functionCall and functionResponse parts), the tool declarations and the calling mode to the
+     * Worker's "tools" action, and returns the model's content object unchanged, or null on failure.
+     */
+    fun toolTurn(
+        contents: com.google.gson.JsonArray,
+        declarations: com.google.gson.JsonArray,
+        mode: String,
+        url: String = BuildConfig.GHOST_DOCTOR_URL.trim(),
+        token: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim()
+    ): com.google.gson.JsonObject? {
+        if (!isUsable(url)) return null
+        val body = com.google.gson.JsonObject().apply {
+            addProperty("action", "tools")
+            add("contents", contents)
+            add("tools", com.google.gson.JsonArray().apply {
+                add(com.google.gson.JsonObject().apply { add("functionDeclarations", declarations) })
+            })
+            add("toolConfig", com.google.gson.JsonObject().apply {
+                add("functionCallingConfig", com.google.gson.JsonObject().apply { addProperty("mode", mode) })
+            })
+        }
+        return try {
+            val request = Request.Builder().url(url).header(TOKEN_HEADER, token).post(body.toString().toRequestBody(json)).build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    logW("Ghost tools returned HTTP ${response.code}")
+                    return null
+                }
+                val text = response.body?.string() ?: return null
+                com.google.gson.JsonParser.parseString(text).asJsonObject.getAsJsonObject("content")
+            }
+        } catch (e: Exception) {
+            logW("Ghost tools call failed: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * A single-use Gemini Live ephemeral token from the Worker (spec future-self-call FS-5.1), or null.
+     * The token is never logged or stored.
+     */
+    fun liveToken(
+        url: String = BuildConfig.GHOST_DOCTOR_URL.trim(),
+        token: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim(),
+        /** "TEXT" for the realistic call's brain (spec future-self-realistic FR-B.2), else audio. */
+        modality: String = "AUDIO"
+    ): String? {
+        if (!isUsable(url)) return null
+        return try {
+            val body = (if (modality == "TEXT") """{"action":"live_token","modality":"TEXT"}""" else """{"action":"live_token"}""").toRequestBody(json)
+            val request = Request.Builder().url(url).header(TOKEN_HEADER, token).post(body).build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) { logW("Live token returned HTTP ${response.code}"); return null }
+                val text = response.body?.string() ?: return null
+                com.google.gson.JsonParser.parseString(text).asJsonObject.get("token")?.asString?.ifBlank { null }
+            }
+        } catch (e: Exception) {
+            logW("Live token call failed: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The shared HTTP client, for the Live WebSocket. */
+    val http: OkHttpClient get() = httpClient
+
     /** Only an https URL is used: the Worker is HTTPS, and cleartext traffic is off in the manifest. */
     private fun isUsable(url: String) = url.startsWith("https://")
 

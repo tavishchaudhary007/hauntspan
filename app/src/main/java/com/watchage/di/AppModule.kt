@@ -37,6 +37,9 @@ object AppModule {
     fun provideHealthSnapshotDao(db: AppDatabase): HealthSnapshotDao = db.healthSnapshotDao()
 
     @Provides @Singleton
+    fun provideChatDao(db: AppDatabase): com.watchage.data.chat.ChatDao = db.chatDao()
+
+    @Provides @Singleton
     fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
