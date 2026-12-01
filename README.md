@@ -90,6 +90,13 @@ Install over wireless ADB: on the watch turn on Developer options, ADB debugging
 .\gradlew testDebugUnitTest
 ```
 
+## Credits
+
+Fonts, bundled in the app (nothing is downloaded):
+
+- Metal Mania by Open Window, SIL OFL 1.1 ([licence](third_party/fonts/MetalMania-OFL.txt)). Used for screen titles.
+- Special Elite by Astigmatic, Apache 2.0 ([licence](third_party/fonts/SpecialElite-LICENSE.txt)). Used for section headers, card titles, chart labels, the Ghost Doctor's chat and short captions.
+
 ## Not a medical test
 
 The age is an estimate of the risk profile your habits would carry. Most of the research comes from older adults, so the number is rough for people under 30.

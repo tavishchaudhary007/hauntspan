@@ -44,6 +44,9 @@ private val SOURCES = listOf(
     "WHOOP Healthspan white paper, September 2025: the targets-based approach (method only)"
 )
 
+/** The Fonts line of the credits. */
+const val FONT_CREDITS = "Metal Mania by Open Window (SIL OFL 1.1). Special Elite by Astigmatic (Apache 2.0)."
+
 /** Third-party pieces shipped in the app, with their licences. */
 private val LICENCES = listOf(
     "Haze 0.7.3 by Chris Banes (frosted glass navigation bar)" to "Apache License 2.0",
@@ -152,6 +155,9 @@ fun AboutScreen(controls: AppControls, onOpenProbe: () -> Unit = {}) {
                 Text(name, style = PremiumType.Body.copy(color = Premium.TextPrimary))
                 Text(licence, style = PremiumType.Small, modifier = Modifier.padding(bottom = 8.dp))
             }
+            // Fonts credit (spec spooky-typography); licence files are in third_party/fonts.
+            Text("Fonts", style = PremiumType.Body.copy(color = Premium.TextPrimary))
+            Text(FONT_CREDITS, style = PremiumType.Small)
         }
     }
 }

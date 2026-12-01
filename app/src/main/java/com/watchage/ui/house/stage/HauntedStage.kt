@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +80,9 @@ private val SunriseGlow = Color(0xFFC2713A)
 val StageBackdrop = Color(0xFF29182E)
 private const val EDGE_FADE_TOP = 0.10f
 private const val EDGE_FADE_BOTTOM = 0.16f
+/** Scroll collapse (user request): the pumpkin shrinks to this share of its size and pins near the top. */
+private const val COLLAPSED_SCALE = 0.42f
+private const val COLLAPSED_TOP_DP = 20f
 /** The pumpkin (and its shadow, glow pool and dust) is drawn smaller, about where it touches the floor. */
 private const val PUMPKIN_ZOOM = 0.80f
 private const val PUMPKIN_BASE = 0.92f          // the contact point, in pumpkin radii below its centre
@@ -176,6 +180,10 @@ fun HauntedStage(
     modifier: Modifier = Modifier,
     /** 0 = no cobwebs on the age numbers; up to 1 = many rooms stale. */
     webLevel: Float = 0f,
+    /** 0 = full-size pumpkin on the floor; 1 = small pumpkin pinned at the top. Read at draw time, so scrolling never recomposes. */
+    collapse: () -> Float = { 0f },
+    /** Where the screen top is, in stage pixels (how far the stage has scrolled up); the small pumpkin pins below it. */
+    pinTop: () -> Float = { 0f },
     underPlinth: @Composable ColumnScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -293,7 +301,7 @@ fun HauntedStage(
         Canvas(Modifier.matchParentSize()) {
             frame // read: redraw on every animation frame
             val b = baked ?: return@Canvas
-            drawStage(signals, levels, ghosts, ghostAlpha, frame, b, dust, parallax.x, parallax.y, webLevel, moving)
+            drawStage(signals, levels, ghosts, ghostAlpha, frame, b, dust, parallax.x, parallax.y, webLevel, moving, collapse(), pinTop())
         }
 
         if (isDemo) {
@@ -367,7 +375,9 @@ private fun DrawScope.drawStage(
     tiltX: Float,
     tiltY: Float,
     webLevel: Float,
-    moving: Boolean
+    moving: Boolean,
+    collapse: Float,
+    pinTop: Float
 ) {
     val w = size.width
     val h = size.height
@@ -390,6 +400,14 @@ private fun DrawScope.drawStage(
     val bob = -(lift * BOB_DP * density).roundToInt()
     val pumpkinOffset = IntOffset(pOffset.x, pOffset.y + bob)
     val glowFilter = lampFilter(glow)
+    // Scroll collapse: only the pumpkin (and its dust) shrinks toward the top; the floor and backdrop stay.
+    val cl = collapse.coerceIn(0f, 1f)
+    val rp = layout.pumpkinRadius * ps
+    val pcx = pfit.x(layout.pumpkinCx)
+    val pcy = pfit.y(layout.pumpkinCy) + bob
+    val sNow = 1f - (1f - COLLAPSED_SCALE) * cl
+    val topMargin = kotlin.math.max(COLLAPSED_TOP_DP * density, EDGE_FADE_TOP * h)
+    val dyNow = (rp * COLLAPSED_SCALE + topMargin + pinTop - pcy) * cl
 
     // 1. Backdrop and floor, the contact shadow, then the glow pool on it.
     drawRect(Color.Black)
@@ -401,7 +419,7 @@ private fun DrawScope.drawStage(
     val shadowX = (pfit.x(contactX) - shadowW * (contactX / layout.frameW)).roundToInt()
     val shadowAt = IntOffset(shadowX, pOffset.y)
     val shadowSize = IntSize(shadowW, pSize.height)
-    val strength = 1f - SHADOW_LIGHTEN * lift
+    val strength = (1f - SHADOW_LIGHTEN * lift) * (1f - cl)
     val soft = (lift * 3f).coerceIn(0f, 1f)          // fully soft a third of the way up
     if (soft < 1f) {
         drawImage(baked.shadow, dstOffset = shadowAt, dstSize = shadowSize, alpha = strength * (1f - soft), blendMode = BlendMode.Multiply)
@@ -424,8 +442,10 @@ private fun DrawScope.drawStage(
     }
 
     // 3. The pumpkin (it bobs), then the light from inside it, times the glow.
-    drawImage(baked.pumpkin, dstOffset = pumpkinOffset, dstSize = pSize)
-    drawImage(baked.pumpkinGlow, dstOffset = pumpkinOffset, dstSize = pSize, colorFilter = glowFilter, blendMode = BlendMode.Plus)
+    withTransform({ translate(0f, dyNow); scale(sNow, sNow, Offset(pcx, pcy)) }) {
+        drawImage(baked.pumpkin, dstOffset = pumpkinOffset, dstSize = pSize)
+        drawImage(baked.pumpkinGlow, dstOffset = pumpkinOffset, dstSize = pSize, colorFilter = glowFilter, blendMode = BlendMode.Plus)
+    }
 
     // 3b. Cobwebs on the age numbers are off for now (user request). To bring them back:
     // drawStageWebs(layout, Fit(ps, pfit.left, pfit.top + bob), webLevel, 0.6f + 0.4f * glow)
@@ -439,7 +459,7 @@ private fun DrawScope.drawStage(
     drawImage(baked.floorGlow, dstOffset = dstOffset, dstSize = dstSize, colorFilter = glowFilter, blendMode = BlendMode.Plus)
 
     // 5. Live dust rising in front of the carving, brightness tied to the glow.
-    drawDust(Offset(pfit.x(layout.pumpkinCx), pfit.y(layout.pumpkinCy) + bob), layout.pumpkinRadius * ps, glow, dust, timeMs)
+    drawDust(Offset(pcx, pcy + dyNow), rp * sNow, glow, dust, timeMs)
 
     // 6. Ghosts on top, exactly as before, in front of the digits. (There are no lamp beams
     // any more, so nothing fades them.)

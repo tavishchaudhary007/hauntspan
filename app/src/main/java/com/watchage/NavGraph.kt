@@ -126,7 +126,9 @@ fun WatchAgeNavGraph(controls: AppControls) {
                     HouseScreen(
                         controls = controls,
                         onNavigateToGhostChat = { navController.navigate("ghost_chat") },
-                        onOpenMetric = { navController.navigate("$METRIC_ROUTE/$it") }
+                        onOpenMetric = { navController.navigate("$METRIC_ROUTE/$it") },
+                        onOpenHeartJar = { navController.navigate("heart_jar") },
+                        onCallFuture = { navController.navigate("future_self") }
                     )
                 }
                 composable(Screen.Breakdown.route) {
@@ -165,14 +167,21 @@ fun WatchAgeNavGraph(controls: AppControls) {
                         onBack = { navController.popBackStack() }
                     )
                 }
-                composable(Screen.Trends.route) { TrendsScreen() }
+                composable(Screen.Trends.route) {
+                    // The monster's "Open in Breakdown" goes to that habit's detail page.
+                    TrendsScreen(onOpenMetric = { navController.navigate("$METRIC_ROUTE/$it") }, onHaunt = { navController.navigate("haunt") })
+                }
                 composable(Screen.About.route) {
                     AboutScreen(controls = controls, onOpenProbe = { navController.navigate("probe") })
                 }
                 // Sensor probe: reached from About.
                 composable("probe") { ProbeScreen() }
                 // Ghost Doctor Q&A chat, opened from Home (not in the bottom bar).
-                composable("ghost_chat") { GhostChatScreen(onBack = { navController.popBackStack() }) }
+                composable("ghost_chat") { GhostChatScreen(onBack = { navController.popBackStack() }, onCallFuture = { navController.navigate("future_self") }) }
+                composable("future_self") { com.watchage.ui.futureself.FutureSelfScreen(onBack = { navController.popBackStack() }) }
+                // Heart in a Jar (spec heart-in-a-jar), opened from the jar button on Home.
+                composable("haunt") { com.watchage.ui.trends.ghosts.GhostsScreen(onBack = { navController.popBackStack() }) }
+                composable("heart_jar") { com.watchage.ui.pulse.HeartJarScreen(onBack = { navController.popBackStack() }) }
             }
         }
 
@@ -182,7 +191,8 @@ fun WatchAgeNavGraph(controls: AppControls) {
         // rebuilt per page and after the keyboard closes, so its blur area is measured afresh: a
         // stale blur area showed as a dark band across Home after coming back from the chat.
         val keyboardUp = WindowInsets.isImeVisible
-        if (!keyboardUp) key(currentDest?.route) {
+        // No bar during the future-self call (user request): the call owns the whole screen.
+        if (!keyboardUp && currentDest?.route != "future_self") key(currentDest?.route) {
         GlassNavBar(
             hazeState = hazeState,
             blur = blur,

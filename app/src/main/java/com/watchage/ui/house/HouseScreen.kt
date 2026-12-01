@@ -63,8 +63,16 @@ import com.watchage.ui.theme.MetricState
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
 import kotlin.math.roundToInt
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.runtime.mutableIntStateOf
 
 private const val EM_DASH = "\u2014"
+
+/** How much of the stage stays visible once the pumpkin has shrunk and pinned (share of its full height). */
+private const val STAGE_MIN_SHARE = 0.42f
 
 /**
  * Home. Top half: the stage (3D age on a plinth, lamps, ghosts). Bottom half: the ghost doctor
@@ -76,6 +84,8 @@ fun HouseScreen(
     controls: AppControls,
     onNavigateToGhostChat: () -> Unit = {},
     onOpenMetric: (String) -> Unit = {},
+    onOpenHeartJar: () -> Unit = {},
+    onCallFuture: () -> Unit = {},
     viewModel: HouseViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -112,19 +122,43 @@ fun HouseScreen(
         }
     }
 
+    // One scroll for the whole page (user request): the stage, its floor and light reflection all go up.
+    // The pumpkin shrinks on the way; once it reaches the top the stage pins there at STAGE_MIN_SHARE of
+    // its height, and the Ghost Doctor card, then the rooms, slide under it and are cut off by it.
+    // Everything is read at draw/layout time, so scrolling never recomposes.
+    val pageScroll = rememberScrollState()
+    var pageH by remember { mutableIntStateOf(0) }
+    val stageH = { (pageH * 0.5f).roundToInt() }
+    val shiftMax = { (stageH() * (1f - STAGE_MIN_SHARE)).roundToInt().coerceAtLeast(1) }
+    val shiftOf = { pageScroll.value.coerceAtMost(shiftMax()) }
+    val collapseOf: () -> Float = { shiftOf().toFloat() / shiftMax() }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(Premium.Void)
+            .onSizeChanged { pageH = it.height }
             .nestedScroll(pullToRefreshState.nestedScrollConnection)
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(pageScroll)) {
             HauntedStage(
                 signals = if (firstRun) com.watchage.ui.house.stage.StageSignals() else state.stageSignals,
                 ageText = ageText,
                 isDemo = controls.isDemoMode,
                 webLevel = webLevel,
-                modifier = Modifier.fillMaxWidth().weight(1f)
+                collapse = collapseOf,
+                pinTop = { shiftOf().toFloat() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .layout { m, c ->
+                        val h = stageH().coerceAtLeast(1)
+                        val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(c.maxWidth, h))
+                        layout(p.width, h) { p.place(0, 0) }
+                    }
+                    // Drawn above the rooms, so they pass under it.
+                    .zIndex(1f)
+                    // Past the pin point, hold the stage in place: its bottom stays at STAGE_MIN_SHARE.
+                    .graphicsLayer { translationY = (pageScroll.value - shiftMax()).coerceAtLeast(0).toFloat() }
             ) {
                 when {
                     firstRun -> FirstRunButtons(controls)
@@ -144,10 +178,10 @@ fun HouseScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    // At least the rest of the page, so the pumpkin can always reach its pinned size.
+                    .heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { (pageH - stageH() * STAGE_MIN_SHARE).coerceAtLeast(0f).toDp() })
                     // The rooms sit on a gradient from the stage's purple down to black.
                     .background(Brush.verticalGradient(listOf(com.watchage.ui.house.stage.StageBackdrop, Color.Black)))
-                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp)
                     // Room for the floating glass bar
                     .padding(LocalBottomBarPadding.current),
@@ -205,6 +239,16 @@ fun HouseScreen(
             modifier = Modifier.align(Alignment.TopCenter),
             containerColor = Premium.Card,
             contentColor = Premium.Lamp
+        )
+        // Heart in a Jar entry point (spec heart-in-a-jar HJ-1), top right, above the stage.
+        com.watchage.ui.pulse.JarIconButton(
+            onClick = onOpenHeartJar,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp)
+        )
+        // Future Self Call entry (spec future-self-call FS-1.1, user request): top left, above the stage.
+        com.watchage.ui.futureself.FutureCallIcon(
+            onClick = onCallFuture,
+            modifier = Modifier.align(Alignment.TopStart).padding(top = 4.dp, start = 4.dp)
         )
     }
 }
@@ -368,7 +412,7 @@ private fun AgeEditDialog(currentAge: Double, onConfirm: (Double) -> Unit, onDis
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Premium.Card,
-        title = { Text("Your age", style = PremiumType.Title) },
+        title = { Text("Your age", style = PremiumType.CardTitle) },
         text = {
             Column {
                 Text("Set your real age. The equivalent age and the pace are measured from it.", style = PremiumType.Body)

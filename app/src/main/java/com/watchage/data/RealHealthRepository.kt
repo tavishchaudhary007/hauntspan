@@ -25,15 +25,31 @@ import javax.inject.Inject
 class RealHealthRepository @Inject constructor(
     private val dao: HealthSnapshotDao,
     private val permissionManager: PermissionManager,
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val pulseStore: com.watchage.pulse.PulseStore
 ) : HealthRepository {
 
-    override fun observeAll(): Flow<List<HealthSnapshot>> = dao.observeAll()
+    // Heart in a Jar fallback (spec heart-in-a-jar HJ-5.3): a confirmed camera reading fills a
+    // missing watch resting heart rate, in memory only. Nothing is written back to the database.
+    private fun withCameraFallback(rows: Flow<List<HealthSnapshot>>): Flow<List<HealthSnapshot>> =
+        kotlinx.coroutines.flow.combine(rows, pulseStore.readings, pulseStore.confirmedFor) { s, readings, confirmedFor ->
+            val r = readings.firstOrNull()
+            fallback(s, r, r != null && confirmedFor == r.timeMs)
+        }
 
-    override fun observeRecent(n: Int): Flow<List<HealthSnapshot>> = dao.observeRecent(n)
+    private fun fallback(s: List<HealthSnapshot>, r: com.watchage.pulse.CameraReading?, confirmed: Boolean): List<HealthSnapshot> {
+        val now = System.currentTimeMillis()
+        pulseStore.fallbackInUse.value = com.watchage.pulse.CameraRhrFallback.usable(s, r, confirmed, now)
+        return com.watchage.pulse.CameraRhrFallback.apply(s, r, confirmed, now)
+    }
+
+    override fun observeAll(): Flow<List<HealthSnapshot>> = withCameraFallback(dao.observeAll())
+
+    override fun observeRecent(n: Int): Flow<List<HealthSnapshot>> = withCameraFallback(dao.observeRecent(n))
 
     override suspend fun computeAgeResult(chronologicalAge: Double): AgeResult {
-        val snapshots = dao.getLast180().sortedBy { it.date }
+        val (reading, confirmed) = pulseStore.fallbackInput()
+        val snapshots = fallback(dao.getLast180(), reading, confirmed).sortedBy { it.date }
         val userAge = if (chronologicalAge > 0.0) {
             chronologicalAge
         } else {

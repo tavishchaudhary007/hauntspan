@@ -111,8 +111,8 @@ fun MetricLineChart(
                     drawCircle(color, DOT_RADIUS + 2f, Offset(xAt(i, n), yAt(points[i].value!!, axisLo, axisHi)))
                 }
             }
-            Text(format(hi), style = PremiumType.Small, modifier = Modifier.align(Alignment.TopStart))
-            Text(format(lo), style = PremiumType.Small, modifier = Modifier.align(Alignment.BottomStart))
+            Text(format(hi), style = PremiumType.ChartLabel, modifier = Modifier.align(Alignment.TopStart))
+            Text(format(lo), style = PremiumType.ChartLabel, modifier = Modifier.align(Alignment.BottomStart))
         }
         DateRow(points.firstOrNull()?.date, points.lastOrNull()?.date)
     }
@@ -122,8 +122,8 @@ fun MetricLineChart(
 private fun DateRow(start: LocalDate?, end: LocalDate?) {
     if (start == null || end == null) return
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(start.format(dayFormat), style = PremiumType.Small)
-        Text(end.format(dayFormat), style = PremiumType.Small)
+        Text(start.format(dayFormat), style = PremiumType.ChartLabel)
+        Text(end.format(dayFormat), style = PremiumType.ChartLabel)
     }
 }
 
@@ -163,8 +163,8 @@ fun AgeBandChart(points: List<AgePoint>, modifier: Modifier = Modifier) {
                     drawCircle(Premium.TextPrimary, DOT_RADIUS + 2f, Offset(xAt(i, n), yAt(points[i].age!!, lo, hi)))
                 }
             }
-            Text("%.0f".format(hi), style = PremiumType.Small, modifier = Modifier.align(Alignment.TopStart))
-            Text("%.0f".format(lo), style = PremiumType.Small, modifier = Modifier.align(Alignment.BottomStart))
+            Text("%.0f".format(hi), style = PremiumType.ChartLabel, modifier = Modifier.align(Alignment.TopStart))
+            Text("%.0f".format(lo), style = PremiumType.ChartLabel, modifier = Modifier.align(Alignment.BottomStart))
         }
         DateRow(points.firstOrNull()?.date, points.lastOrNull()?.date)
     }
@@ -213,7 +213,7 @@ fun PaceGauge(pace: Double?, modifier: Modifier = Modifier) {
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 40.dp)) {
             Text(pace?.let { "%.2f\u00D7".format(it) } ?: "\u2014", style = PremiumType.Number.copy(color = color))
-            Text(label, style = PremiumType.Small, textAlign = TextAlign.Center)
+            Text(label, style = PremiumType.ChartLabel, textAlign = TextAlign.Center)
         }
     }
 }

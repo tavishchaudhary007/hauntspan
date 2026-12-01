@@ -437,7 +437,7 @@ fun PortraitSetupScreen(onDone: () -> Unit, onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         TextButton(onClick = onBack) { Text("Back", color = Premium.Lamp) }
-        Text("Set up my portrait", style = PremiumType.Title)
+        Text("Set up my portrait", style = PremiumType.CardTitle)
         Text(
             "One photo of your face, looking straight at the camera. Hauntspan paints five versions of it, " +
                 "from healthy to decayed, and shows the one that matches your age.",

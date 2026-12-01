@@ -72,6 +72,9 @@ android {
 
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 
+    // MediaPipe reads its models straight from the APK: keep them uncompressed.
+    androidResources { noCompress += listOf("task", "tflite") }
+
     // The phone and the watch share the summary format (spec .kiro/specs/wear).
     sourceSets["main"].java.srcDir("../shared/src")
 
@@ -148,6 +151,20 @@ dependencies {
 
     // AppCompat for theme
     implementation(libs.androidx.appcompat)
+    // Heart in a Jar (spec heart-in-a-jar): camera frames for fingertip pulse, optional Health Connect write.
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.guava.android)          // CameraX returns ListenableFuture
+    implementation(libs.health.connect.client)
+    // Bedroom Ghosts (spec bedroom-ghosts): AR with SceneView (brings ARCore and Filament)
+    implementation(libs.arsceneview)
+    // Future Self Call (spec future-self-call): face landmarks and hair mask, on the phone only
+    implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.camera.view)            // selfie guidance preview and the call's self-view
+    // Future Self Realistic (spec future-self-realistic): the 10 s selfie video and gapless clip playback
+    implementation(libs.camera.video)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
 
     // Debug tooling
     debugImplementation(libs.androidx.compose.ui.tooling)

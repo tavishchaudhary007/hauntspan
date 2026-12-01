@@ -66,3 +66,204 @@ Track of all tasks completed in Hauntspan, marked by author.
 - Ray backdrop v6 (user: the exact first version): reach back to v1 (falloff radius 0.16 of the height, curve 1.5), no colour wash, fallback ray radius back to 0.6; brightness already v1. Still on Trends, About and Breakdown.
 - Fixed Home sometimes showing the first-run screen (no age) with watch access granted: every sync re-checked the Samsung Health permission, and the check set the state to CHECKING first, so Home briefly saw "not connected", and the state change started another sync, looping. PermissionManager.checkPermissions no longer leaves CONNECTED while re-checking. Checked on the phone: Home shows the age (22, likely 21 to 24) after a cold start and stays.
 - Ghost Doctor chat: the input pill keeps one fixed size (full width) whether the keyboard is up or down; the grow/shrink animation is removed (user request). APK builds.
+- Stitched Monster spec written (.kiro/specs/stitched-monster: requirements, design, tasks): a Frankenstein-style creature at the top of Trends, one body part per habit, states from the years each habit adds (alive <= 0, patched < 1.0, failing >= 1.0).
+- Stitched Monster model (task 2): MonsterModel.kt maps the nine habits to body parts (brain sleep, eyes SRI, heart resting HR, lungs VO2max, neck bolts zone 4-5, veins zone 1-3, arms strength, belly lean mass, legs steps), derives states from perMetricYears with the thresholds in MonsterStates (PATCHED_MAX_YEARS 1.0), builds card text with units from MetricCatalog and TalkBack text. Unit tests for the mapping, thresholds, not-enough-data and descriptions.
+- Stitched Monster geometry (task 3): MonsterGeometry.kt puts the body in one 300 x 400 space as ellipses and polygons, with front-to-back hit testing (heart before lungs) and a nearest-part fallback within a 48 dp target. Unit tests for every part, heart over lungs and the small-part target.
+- Stitched Monster drawing (task 4): StitchedMonster.kt draws the body in Canvas in the shared 300 x 400 space: wobbly ink outlines (seeded jitter, smoothed), gold cross-stitches along every seam (loose every 3rd when patched, split every 2nd when failing, a dashed outline for no data), palette colours per part, soft glows when alive. Touches: heart beats (stutters when failing), lungs breathe (sag), neck bolts arc (dark), veins pulse (fade), eyes steady (mismatched and twitching), arms and legs hang when failing; sparks at most 2 a second per failing seam. Paths, stitches, brushes and strokes are built once per size; per frame only transforms and colours. One continuous clock, paused off screen; still with animations off or battery saver.
+- Stitched Monster interaction (task 5): tapping a part (shape hit test, 48 dp target) opens a card with the part and habit, value, target, years and state, and "Open in Breakdown" (that habit's detail page); the caption "Each part is a habit. Grey means it's ageing you."; one TalkBack element per part with descriptions like "Heart, resting heart rate 62 bpm, alive, minus 0.8 years".
+- Stitched Monster on Trends (task 6): it sits at the top of Trends above the age chart, on the light-ray backdrop, reading the same age result as Breakdown (so its numbers match the cards). TrendsScreen gained an onOpenMetric callback wired to the metric detail route. Home, Breakdown, About, the portrait and the watch are unchanged.
+- Stitched Monster previews and checks (task 7): Compose previews for all alive, all failing, mixed and demo mode; a test that the feature has no network code. Monster tests 8 of 8; APK builds. Not yet checked on the phone (it was not connected).
+- Stitched Monster spec v2 (.kiro/specs/stitched-monster): painted art replaces the hand-drawn Canvas body; parts become polygons over the art in normalised coordinates, states are per-region ColorMatrix desaturation, effects drawn on top, edges fade into the ray backdrop.
+- Stitched Monster art and regions (task 9): stitched_monster.png (831 x 1296) added to res/drawable-nodpi. MonsterRegions.kt holds every part's polygons (normalised), the front-to-back order (heart before lungs) and the polygon hit test with a 24 dp nearest-region fallback. tools/monster_regions_overlay.py draws the regions over the art from that file; the reaching arm and legs were tuned with it.
+- Stitched Monster v2 drawing (tasks 10-12): the single painted image with per-region ColorMatrix states, effects, seams, card, TalkBack nodes and a debug overlay (long-press in debug builds); v1 MonsterGeometry.kt removed. Superseded the same day by v3 below.
+- Stitched Monster spec v3: layered art brought to life (heart lub-dub at the resting heart rate, breathing lungs, bolt lightning, blinks, idle sway, contact shadow), all positions from monster_anchors.json.
+- Stitched Monster layers (task 15): monster_base, monster_heart, monster_lungs, monster_eyelids_closed and monster_contact_shadow (831 x 1296, transparent) unpacked into res/drawable-nodpi and monster_anchors.json into assets from the supplied zip; stitched_monster.png removed; the region overlay tool now draws on monster_base (regions still line up).
+- Stitched Monster anchors and motion (task 16): MonsterAnchors.kt parses the JSON (Gson) and derives decode crops from the anchors; MonsterMotion.kt is pure maths on one clock: bpm clamp 40-120 and lub-dub, failing stutter, breathing 14/10/8 a minute at 4/2/1% (only growing), a seeded blink table (3-7 s, doubles, heavy blinks when failing), 1-degree sway over 6 s, shadow widen/fade, lightning slots of 80-120 ms with seeded midpoint displacement into a preallocated buffer.
+- Stitched Monster layered drawing (task 17): layers decoded once at display width (overlays via BitmapRegionDecoder inside their crops), drawn in the spec order with region states, the lungs and heart layers scaled around their pivots, heart glow, eyelid blinks, three-pass lightning and tip sparks; taps are un-swayed before the hit test; still frame with eyes open when animations are off or battery saver is on.
+- Stitched Monster tests and previews (task 18): 15 unit tests (mapping, thresholds, regions incl. heart over lungs, anchors parsing, heart rhythm and clamping, breathing, blinks, lightning seed and slots, still frame, sway, no network) pass; previews for all alive, all failing, mixed, demo mode, reduced motion and debug regions. APK builds; phone check still to do.- Stitched Monster standing idle (spec v4, user request): the 1-degree sway is gone. The whole figure now rises 0.6% on each inhale and drifts sideways with its feet planted (one preallocated matrix: scaleY plus a skew about the ground line; sines of 7.3, 11.9 and 17.1 s, at most 1.5 dp at the head, plus a seeded settle every 10-16 s that eases in over 1.2 s, total at most 2.5 dp). The contact shadow only changes width by +-2%. Reduced motion or battery saver gives the identity transform. Taps are un-skewed before the hit test. Tests added: feet fixed, head drift <= 2.5 dp, identity when still, settle easing.
+- Stitched Monster spec v5 (user request): part highlighting with exact masks (SM-13 to SM-18); tasks 21-27.
+- Stitched Monster masks (task 21-22): the nine mask_*.png unpacked into res/drawable-nodpi and the new monster_anchors.json (with part_masks) into assets; MonsterAnchors parses part_masks; MonsterMasks.kt holds the alpha grids, priority hit test (alpha > 50%, small parts get the 48 dp radius), the rim-ring maths (blur minus original) and stitch points along the mask edge.
+- Stitched Monster glow logic (task 23): MonsterGlow.kt, pure: state colours (cyan, amber, red, white dashed), alpha per state (35% alive with faint shimmer, 3 s amber pulse, red flicker that changes at most 2.8 times a second), spotlight fade (250 ms, others dim to 40%), first-visit sweep (brain to legs, 120 ms apart), flag key monster_hint_seen.
+- Stitched Monster drawing (tasks 24-25): masks decoded once inside their boxes; rim glows and state patches (grey only inside the mask) cached at load; spotlight as one veil layer with the part cut out; glows drawn above the layers and below the lightning, heart and lung glows scale with their layers; tap uses the masks, light haptic tick, card opens after the fade; first visit sweep and the caption "Tap a part to see its habit." stored in DataStore; polygon MonsterRegions removed.
+- Stitched Monster v5 tests and previews (task 26): 19 mask and glow tests (1 skipped: the real heart and lung masks do not overlap, so priority is tested on synthetic masks) plus the 17 existing ones pass; previews for all alive, all failing, mixed, demo, one part selected, reduced motion and debug masks. Not built into an APK or checked on the phone. tools/monster_regions_overlay.py still draws the old polygons and is now out of date.
+- Spooky typography spec (user request): Metal Mania for screen titles, Special Elite for section headers, card titles, chart labels, Ghost Doctor chat and short captions; everything else unchanged (.kiro/specs/spooky-typography).
+- Fonts bundled: metalmania_regular.ttf and specialelite_regular.ttf unpacked from the supplied zip into res/font, licences into third_party/fonts. No downloadable fonts, no network code.
+- Typography mapping: ui/theme/Type.kt defines MonsterDisplay and LabNotes and the Material Typography (display and large headlines to MonsterDisplay, small headline and titles to LabNotes, line heights at least 1.2x); Theme.kt uses it.
+- PremiumType: Title is now Metal Mania 28 sp (was 26 sp thin sans); new CardTitle, Caption, ChartLabel; Section is Special Elite in the secondary text colour (for 4.5:1 over the brightest rays). Dialog titles, chart labels, the Ghost Doctor name and bubbles, the monster caption, hint and state label use them.
+- Credits: Fonts line on About (FONT_CREDITS) and a Credits section in README.md with licence links.
+- Typography tests (9, pass) and header previews at 100% and 200% for Home, Trends, Breakdown, About and Ghost Doctor. Not built into an APK or checked on the phone.
+- Stitched Monster masks updated (user supplied new masks with changes to the left arm and the legs): all nine mask_*.png and monster_anchors.json replaced from the new zip. The mask hit-point test now picks pixels above the 50% hit cut-off instead of fully opaque ones, because some mask edges are softer. Monster tests pass (36, 1 skipped). APK not rebuilt yet.
+
+- Stitched Monster stage (user request, 29 Nov 2026): purple wall and floor like the Home pumpkin stage now sit behind the monster, replacing the rays there (edges fade out; built once as a bitmap). The contact shadow image is replaced by two soft oval foot shadows, widths still follow the weight shift. Patched and failing parts no longer draw white stitch marks (the rim glow is the outline); not-enough-data dashes and failing sparks stay. Built OK; not run on a phone.
+
+- Trends page background and glow (user request, 29 Nov 2026): the whole Trends page now uses the pumpkin-stage purple (StageBackdrop to a darker purple) instead of the light rays. Amber (patched) and red (failing) rim glows are about 40% dimmer; alive cyan and the tap spotlight are unchanged. Glow-level test ranges updated. Not built or run: host memory was critically low.
+
+- Stitched Monster (user request, 29 Nov 2026): removed the small sparks on failing parts. Neck-bolt lightning is unchanged. Not built: host memory critically low.
+
+- Stitched Monster (user request, 29 Nov 2026): the reaching arm now lifts up to about 2.2 degrees on each inhale, with a slow drift, around its shoulder (arm cut from the base once at load; still when motion is off). Breathing increased: body rise 0.6% to 1.2%, lungs 4/2/1% to 6/3/1.5%. The part card now opens next to the tapped part (below, or above when there is no room) instead of under the caption.
+
+- Home pumpkin collapse (user request, 29 Nov 2026): scrolling the rooms shrinks the pumpkin (to 42%) and pins it near the top of the stage; the floor and backdrop stay, the contact shadow fades out. Driven at draw time, no recomposition. Debug APK built; unit tests not run (low memory).
+
+- Home stage shrinks with the pumpkin (user request, 29 Nov 2026): as the rooms scroll, the stage's visible height goes from half the screen down to 42% of that (the stage is still drawn at full size and clipped, so the pumpkin keeps its size). The floor under the small pumpkin goes, its bottom edge fades into the rooms' purple, and the rooms take the freed space. Built OK; not run on a phone.
+
+- Home scroll reworked (user request, 29 Nov 2026): one scroll for the whole page. The stage, its floor and light reflection move up together while the pumpkin shrinks; when the pumpkin reaches the top, the stage pins (bottom 42% of it stays: small pumpkin over its floor glow), and the Ghost Doctor card, then the rooms, slide under it and are cut off. Replaces the locked-background version. Built OK; not run on a phone.
+
+- Heart in a Jar spec written (.kiro/specs/heart-in-a-jar: requirements HJ-1 to HJ-8, design, tasks).
+
+- Heart in a Jar task 2-4 (pure core): PulseConstants, PulseProcessor (resample, detrend, zero-phase bandpass 0.7-3.5 Hz, peak intervals + FFT, agreement within 8 bpm, confidence), FingerCheck, PulseSession (25 s capture, restarts, 40 s cap, torch off on every exit), LiveBeats, PulseComment, CameraRhrFallback, PulseStore (DataStore). Spectral-share threshold set to 0.5 after measuring noise (max 0.46) against synthetic pulses (min 0.96). 20 pulse tests pass, including 150 random synthetic cases at 45-180 bpm and 15-60 fps.
+
+- Heart in a Jar task 5: CameraX 1.3.4 (camera2, lifecycle) and guava-android added; PulseCamera binds the back camera with ImageAnalysis only (no preview), 176x144 or closest, keep-only-latest, 30 fps target, torch, AE/AWB lock after 1 s where supported; frames reduced to mean red, mean luma and red spread of the centre 40% in memory.
+
+- Heart in a Jar task 6: HeartJarScreen + HeartJarViewModel: camera permission with rationale and Open settings, glass jar with stitched heart, rising red liquid, live green trace, countdown, haptic tick (switchable), result with confidence, Ghost Doctor line and disclaimer, each error message, warm-phone warning, TalkBack live regions, reduced-motion progress bar, previews for every state. Torch off on cancel, back, leaving and the 40 s cap.
+
+- Heart in a Jar task 7: jar icon button at the top right of Home (40 dp glass circle, stitched rim, beating heart, 48 dp target) and the heart_jar route. Nothing else on Home changed.
+
+- Heart in a Jar task 8: optional Save to Health Connect (connect-client 1.1.0-alpha07, since 1.1.0 needs AGP 8.9.1): WRITE_HEART_RATE permission, rationale intent filter and permission-usage alias, one HeartRateRecord per reading.
+
+- Heart in a Jar task 9: RealHealthRepository applies CameraRhrFallback in memory (no watch resting rate for 7 days, a Good or Fair reading under 7 days old, confirmed 'I sat still for 5 minutes'); the Stitched Monster heart then shows and beats at that rate, labelled 'estimated from camera'. MonsterTest breathing check updated to the 6% lungs from the earlier change. Pulse and monster tests: 57 run, 0 failed, 1 skipped. Debug APK built.
+
+- Heartbeat Requiem spec written (.kiro/specs/heartbeat-requiem: requirements HR-1 to HR-6, design, tasks 1-8).
+
+- Heartbeat Requiem task 2: NightConstants and NightSpikeDetector in the shared core folder (shared/src/com/watchage/core/night). Baseline is the night's median; a spike is at or above baseline + max(15 bpm, 25%) for 2 minutes or more; returns start, end, peak and severity 0-1; scanNights for the last 14; states no sleep, under 30 samples, OK. 8 property tests pass.
+
+- Heartbeat Requiem task 3: RequiemText (one-liners, TalkBack text, clock), RequiemShape (curve, stage bands, spike markers, flare) and DemoNight (calm and spiky made-up nights) in com.watchage.requiem. All pure Kotlin.
+
+- Heartbeat Requiem task 4: RequiemConstants, RequiemSynth and RequiemWav. 90 s at 44.1 kHz mono: detuned drone in D minor with a heart-rate filter, thump at the heart rate (40-120), deep-sleep octave drop, REM bells, awake wind, a swell and minor-second stab per spike, fade and one final heartbeat, tanh limiter, seeded by the night's date. Tests: exact length, within plus or minus 1, same input same audio, one stab per spike (buffers differ only inside each stab window).
+
+- Heartbeat Requiem task 5: NightReader reads the latest main sleep (2 h or longer, last 48 h), its stages and heart-rate samples from Health Connect, plus the last 14 nights and scanSpikeNights. Manifest: READ_HEART_RATE and READ_SLEEP.
+
+- Heartbeat Requiem task 6: RequiemPlayer (AudioTrack static buffer, media usage, audio focus, pause on headphone unplug) and RequiemExport (WAV in filesDir/requiem, share through RequiemFileProvider with its own authority and requiem_paths.xml). No network code.
+
+- Heartbeat Requiem task 7: RequiemViewModel and RequiemCard added to Trends below the Stitched Monster (one line in TrendsScreen). Player canvas with green HR line, stage bands, playhead and spike ghosts that flare; Play/Pause, Restart, Save, Share; empty, needs-access and unavailable states; demo mode plays the spiky demo night; still under animations off or battery saver; previews for calm, spiky, no data, needs access, playing and reduced motion. Debug APK built.
+
+- Bedroom Ghosts spec written (.kiro/specs/bedroom-ghosts: requirements BG-1 to BG-7, design, tasks 1-8).
+
+- Bedroom Ghosts task 2: pure core in com.watchage.ghosts. GhostModel builds one ghost per spike night (its biggest spike), most severe first, capped at 7, with size, redness, opacity, line position and 300 ms stagger; the zero-spike night gives the friendly ghost. GhostMotion (rise, bob, drift; in place under reduced motion), GhostModeChooser (AR or flat with a plain reason) and GhostText (card line, TalkBack text, coach and error texts). 9 unit tests. Also corrected the DemoNight date comment (the demo night ends 30 Nov 2026).
+
+- Bedroom Ghosts task 3: ghost_spike.png (413 x 768, transparent) added to res/drawable-nodpi from the user's upload.
+
+- Bedroom Ghosts task 4: FlatBedroom (dark room, bed, ghosts rising, tint by severity, waving friendly ghost, 48 dp tap boxes), GhostCard, GhostList (TalkBack list "Ghost 1 of 3: ..."), previews for 0, 3 and 7 ghosts and the card. DemoNight.ghostNights added for demo mode.
+
+- Bedroom Ghosts task 5: "Haunt my bedroom" button under the Requiem card on Trends, route "haunt", ArCheck (ArCoreApk availability), manifest: com.google.ar.core "optional" and camera.ar not required. SceneView arsceneview 2.2.1 added (2.3.x needs Kotlin 2.2 and Compose 1.10).
+
+- Bedroom Ghosts task 6: ArBedroom (horizontal planes, ambient light estimate, tap to anchor, camera-facing ImageNode ghosts along 1 m, rise 1.5 s staggered 300 ms, bob and drift, in place under reduced motion), coach and error lines (too dark, no surface after 15 s, tracking lost), ghost taps by screen projection (GhostProjection). The engine is released when the screen leaves. List view toggle for TalkBack.
+
+- Bedroom Ghosts task 7: the ghost card plays that night's Requiem (rendered on tap, stops when the card closes or the screen leaves).
+
+- Night reader reads Samsung Health too (user request): sleep sessions and stages through the Health Data SDK, heart rate through HeartRateReader.readRange, alongside Health Connect. Overlapping nights keep the source with more samples. Access is granted when either source can be read; the Requiem card and the ghosts screen ask Samsung Health for sleep and heart-rate read access. App compiles.
+
+- Ghost Doctor Tools spec written (.kiro/specs/ghost-doctor-tools: requirements GDT-1 to GDT-5, design, tasks 1-8) and the tool contract added as steering (.kiro/steering/ghost-doctor-tools.md).
+
+- Ghost Doctor Tools task 2: engine read-only helpers. HabitAverages, PointEstimate, AgeModel.pointEstimate and AgeModel.windowAverages; compute now calls pointEstimate for its equivalent age and per-metric years (same steps, same maths). All 80 engine tests pass unchanged.
+
+- Ghost Doctor Tools task 3: ToolHabit (nine habits, units, realistic ranges, improvement steps), ToolConstants and ToolRegistry with get_current_age, what_if, compare_weeks, best_next_step, get_part_states, get_habit_history and get_last_night. JSON schemas, argument checks, clamping with a note, error objects, plain-words traces. Aggregates and day-level dates only.
+
+- Ghost Doctor Tools task 4: GhostToolLoop (runs function calls on the phone, sends functionResponse parts, keeps model turns unchanged, at most 5 calls then mode NONE) and GhostDoctorClient.toolTurn (Worker "tools" action).
+
+- Ghost Doctor Tools task 5: Worker "tools" action. Forwards contents, tools and toolConfig unchanged and returns the model's content unchanged; accepts only text, functionCall, functionResponse and thought-signature parts and function declarations only; 48 KB limit on this route, 16 KB elsewhere; new tool system prompt (numbers only from tool results, answer first, one next step, wellness only). The chat and narration routes and prompts are unchanged. Worker tests 18 of 18.
+
+- Ghost Doctor Tools task 6: chat screen. The ViewModel runs the tool loop; offline or on failure a chip runs its tool locally as a plain "From the lab (offline)" card. New chips (What if I slept 8 hours?, This week vs last week, What should I fix first?, Why is my heart patched?), "Calculated in the lab" chip with the provenance sheet, "Stirring the cauldron..." while tools run (static under reduced motion), previews. Disclaimer unchanged.
+
+- Ghost Doctor Tools task 7: GhostToolsTest, 23 tests: each tool on fixture data, the four properties, the loop with a fake Gemini (single, chained, 5-call cap, invalid argument, network failure) and the offline chips.
+
+- Future Self Call spec written (.kiro/specs/future-self-call: requirements FS-1 to FS-8, design, tasks 1-11) and the contract added as steering (.kiro/steering/future-self-call.md).
+
+- Future Self Call task 2: assets. Aging textures unpacked to assets/aging from the user's zip; canonical_face_model.obj (468 vertices, 468 UVs, 898 triangles) and the MediaPipe licence in third_party/mediapipe; face_landmarker.task and hair_segmenter.tflite in assets/aging.
+
+- Future Self Call task 3: pure core. FaceMesh (UV per vertex from the vertex/uv face entries), FaceRegions, AgingMath and FutureAges (projected age at 70, intensity smoothstep clamped 0.15-1, fixed timeline via best_next_step then what_if, younger self max(25, age minus saved years)), LipSync (20 ms RMS, 30/90 ms), MeshWarp, BlinkClock, FaceGuidance and OfflineLines.
+
+- Future Self Call task 4: LiveSession dispatcher (setup with tools and transcription, greeting, audio, captions, barge-in, tool calls answered by id, cancellations, resumption handle, goodbye at 4:30, end at 5:00, one resume).
+
+- Future Self Call task 5: Worker "live_token" action. Single-use ephemeral token, 8-minute life, new session within 1 minute, locked to models/gemini-3.8-live and the audio config (fieldMask model,generationConfig). Key in the header only; nothing logged. Worker tests 21 of 21.
+
+- Future Self Call task 6: MediaPipe tasks-vision 0.10.26 wrappers (live guidance, image-mode landmarks, hair mask), FutureSelfStore (photo in no-backup app storage, consent flag, delete). Models kept uncompressed in the APK.
+
+- Future Self Call task 7: OpenGL ES 3 AgingRenderer: photo pass with grey hair, warped face mesh with sag, spots, sharpened wrinkles and skin grade (or youth smoothing), oval fade, dark mouth interior, sway, breathing, nod and candle flicker (off when still), 1.5 s look morph.
+
+- Future Self Call task 8: audio. MicStream (16 kHz, echo cancellation, noise suppression, speaking flag), PcmPlayer (24 kHz, lip sync fed in 20 ms slices, flush on barge-in), OfflineVoice (TextToSpeech to WAV at pitch 0.85, rate 0.9, same lip sync).
+
+- Future Self Call task 9: OkHttp Live connector, GhostDoctorClient.liveToken, FutureSelfViewModel and screens (consent, guided capture, side-by-side reveal, call with self-view, timer, captions toggle, chips, timeline switch, mute, end, delete photo, offline state, errors), "Call your future self" button on the Ghost Doctor screen, route future_self, RECORD_AUDIO permission, previews.
+
+- Future Self Call task 10: FutureSelfTest, 22 tests including the three properties. Debug APK built (199 MB).
+
+- Future Self Call fix (user report): the consent sheet's Agree and Not now sat behind the floating glass bar. The consent sheet and the message screens now leave room for the bar (LocalBottomBarPadding), like the other future-self screens.
+
+- Future Self Call entry moved (user request, with permission to touch Home): a round rotary-phone button (FutureCallIcon, 40 dp on a 48 dp target) at the top left of Home, and at the top right of the Ghost Doctor bar in place of the pill under the disclaimer. Nothing else on either screen changed.
+
+- Future Self Call screen (user request): no glass navbar on the future_self route; a phone-style call bar from the user's picture (more menu with captions and delete photo, speaker, camera self-view, mic with a slashed icon when muted, red end), white buttons mean on. Speaker switches call audio between loudspeaker and earpiece (communication device on Android 12+). Picture in picture button top left; Home during a call also enters picture in picture on Android 12+. In picture in picture only the talking face shows, and the GL view keeps drawing (pauses on stop, not on pause). Manifest: supportsPictureInPicture and configChanges for size changes. Debug APK built.
+
+- Future Self Realistic spec written (.kiro/specs/future-self-realistic: requirements FR-A to FR-D, design, tasks 1-13); steering future-self-call.md gains the realistic-call rules.
+
+- Future Self Realistic task 2: licences checked on GitHub and recorded in third_party/NOTICE.md. FADING has no licence file, so it is opt-in only (USE_FADING) and SAM is the default; LivePortrait's InsightFace models, SAM's StyleGAN ops and dlib's landmark model are non-commercial.
+
+- Future Self Realistic task 3: lab-server/cache.py (session folders with a 2-hour TTL, sha256 clip keys, sentence splitter) and server.py (FastAPI with injected models: /health, /setup with background progress, /speak streaming NDJSON per sentence with a 90 s voice-only fallback, /prerender, /clips, DELETE /session; X-Lab-Token on every route; no access log; wipe at shutdown).
+
+- Future Self Realistic task 4: model glue: aging.py (dlib + FFHQ quad, SAM or opt-in FADING, feathered paste-back), voice.py (Chatterbox, OpenVoice v2 fallback, timeline pitch and pace), motion.py (LivePortrait FP16, 5 s ping-pong driver for a 10 s idle loop), lipsync.py (MuseTalk v1.5 in-process, avatar prepared once), composite.py (MediaPipe selfie mask, feather, candle grade, 720 x 1280 H.264 in the study), models_real.py. Not yet run on a GPU.
+
+- Future Self Realistic task 5: lab_server.ipynb (T4, pinned commits for SAM, LivePortrait, MuseTalk, OpenVoice and FADING, weights from huggingface.co and the authors' links, models loaded once, cloudflared quick tunnel, keep-alive, wipe), requirements.txt, requirements-test.txt, .gitignore for weights, README with Colab steps and a timings table to fill in. The study image placed at lab-server/assets/future_self_room.png from the user's upload (768 x 1376).
+
+- Future Self Realistic task 6: lab tests with fake models, 18 passing: auth on every route, setup progress, streaming order, cache hits, the timeout path, wipe on delete and expiry, clip name checks, and property tests for the splitter and cache keys.
+
+- Future Self Realistic task 7: Worker /lab routes proxy to LAB_URL with LAB_TOKEN (allow-listed routes, app token first, streamed bodies, safe headers only, nothing logged) and live_token modality TEXT. Worker tests 26 of 26.
+
+- Future Self Realistic task 8: Android LabCore (LabSentences, ClipKey matching the server, PlaybackPlanner, FallbackPolicy, retrying, LabClipCache); LabCoreTest, 14 passing including the splitter and key properties.
+
+- Future Self Realistic task 9: LabClient (Worker /lab routes, multipart progress, NDJSON), LabStore, WavRecorder, LabPlayer (Media3 ExoPlayer 1.4.1, gapless playlist), LiveSession text mode (TEXT output, reply text and turn-complete events, two-sentence prompt); a text-mode test.
+
+- Future Self Realistic task 10: LabController and LabScreens: setup (consent line, 30-60 s script, 10 s video with prompts via CameraX video, photo, upload with retries, "Brewing future you..."), chip prerender per timeline, the realistic call (PlayerView, candle flicker and vignette, captions, self-view, timer, chips, timeline switch, call bar, likeness notice), candlelight turns after 20 s, callBest choosing lab or on-device, "Make it real (lab)" and "Delete my face and voice" on the reveal screen and in the call menu. Debug APK built (204 MB).
+
+- Lab fix (first Colab run): Colab is now Python 3.13, where mediapipe 0.10.21, numpy 1.26 and the model repos' pins (MuseTalk numpy 1.23 and TensorFlow 2.12, LivePortrait numpy 1.26) cannot install. The notebook now makes its own Python 3.11 environment with uv and runs the server there as a subprocess, with one compatible set in requirements.txt (torch 2.6 cu124, Chatterbox 0.1.2, transformers 4.46.3, diffusers 0.29.0, mediapipe 0.10.21). dlib and DWPose/mmcv are dropped: MediaPipe face points give the FFHQ alignment and MuseTalk's face box (same rule as its get_landmark_and_bbox). MuseTalk loads from its own folder for its relative paths. OpenVoice is optional. The notebook uploads lab-server.zip when the branch does not have lab-server/. Lab tests still 18 of 18.
+
+- Lab fix: onnxruntime-gpu 1.20.1 was never published, so 1.20.2 (Python 3.11 wheel, CUDA 12). The whole list is now resolved for Linux and Python 3.11 with uv on the PC and saved as lab-server/requirements-lock.txt (143 packages, torch 2.6.0+cu124); the notebook installs the lock. The separate OpenCV pin is dropped (mediapipe and albumentations bring cv2 4.11.0.86).
+
+- Lab fix: Colab sets MPLBACKEND to its inline notebook backend, which the lab's own Python 3.11 environment lacks, so importing mediapipe failed. The notebook now sets MPLBACKEND=Agg for the check and for the server. The install itself had succeeded.
+
+
+- Lab fix: step 1 now stops at once when the runtime has no GPU (nvidia-smi missing), with what to do. The server gets the lab environment's bin folder and Colab's CUDA compiler on PATH, plus CUDA_HOME, so SAM's StyleGAN ops can find ninja and nvcc.
+
+
+- Lab fix: Chatterbox's watermarker (resemble-perth) imports pkg_resources; uv environments have no setuptools and setuptools 81+ dropped pkg_resources, so PerthImplicitWatermarker was None. setuptools==80.9.0 added to requirements and the lock.
+
+
+- Lab fix: MuseTalk's face parser loads resnet18-5c106cde.pth, which is in PyTorch's legacy tar format that torch 2.6 refuses with weights_only. The notebook now saves torchvision's re-saved copy (resnet18-f37072fd.pth, new format) under the expected name; no weights_only=False anywhere. These weights only seed BiSeNet before its 79999_iter checkpoint replaces them.
+
+
+- Future Self Realistic, first live checks (30 Nov): the Worker reaches the Colab lab (GET /lab/health 200: Tesla T4, SAM, Chatterbox, LivePortrait, MuseTalk v1.5, MediaPipe) once LAB_TOKEN matched on both sides. gemini-3.8-live refuses TEXT output ("response modalities (TEXT) is not supported"), so the realistic call's brain now uses the normal audio token and takes the reply from the output transcription; the model's own audio is not played. LiveSession text mode and its test updated (23 and 14 future-self tests pass). Debug APK built.
+
+## Call screen like a WhatsApp video call
+Shared CallOverlay.kt for both calls: age top centre with timer under it (no background), tap to hide controls, 2-line captions, wellness line above the call bar, self-view draggable to 4 corners (starts bottom right).
+
+
+## Future Self v2 (spec .kiro/specs/future-self-v2)
+- Spec: requirements, design and tasks, plus FSV2-11 (pumpkin in the call background).
+- One call session: `CallController` (Idle, Preparing, Connecting, Live, Ended; fallback is a flag). start() only from Idle; one greeting, one timer; hang-up stops audio, releases players, shows the end card. The screen no longer ends the call on dispose, and start() only acts from LOADING, so rotation keeps the call. 8 tests.
+- Two futures: Younger removed. futureAge = max(70, real + 20), looksAge = futureAge x pace with the gap clamped to +-12. Not fit: "Nothing changes" / "Fix <habit>" (best_next_step via what_if). Fit: "Keep this up" / "Let <habit> slip" (strongest habit stepped to its 0-year point via what_if). Caption "Age 70 · looks N · if today's pace holds". ToolRegistry gained a read-only `averages()`; engine maths unchanged.
+- One Live session for both selves: the system prompt describes both; a switch sends "Now speaking: B ..." and the new self acknowledges the question. Call cap 3:00, goodbye at 2:45.
+- Lab: two timelines; voice profiles (declining pace 0.92, pitch 0.97; healthy unchanged); packed-alpha MP4 1440 x 1280 (colour left, 3 px feathered matte right), no room composite; footage from the script video cut into 2-4 s segments with a scheduler that never repeats within 30 s; declining motion 0.7x and 0.85 speed; MuseTalk mouth-only blend; voice taken from the script video's sound; GET /status, DELETE /data, under-18 refusal (InsightFace age, 422), never de-age. 38 lab tests pass.
+- Worker: /lab/status (one session_id query only) and DELETE /lab/data allowed. 27 Worker tests pass.
+- App lab call: two ExoPlayers, one per future, both prepared before the call; 400 ms crossfade and volume fade; a future that failed to render is hidden (pill hidden). Packed video drawn by a shader in a transparent TextureView (`GlTextureView`, `PackedVideoRenderer`). Setup now films the script reading (30-60 s) instead of a separate 10 s clip.
+- Scene: the app's ray backdrop with a per-future grade (green fog and dimmer rays for the declining self, warm candle tint for the healthy one), candle-flicker vignette, Metal Mania name, Special Elite captions, bat-wing red End, bar Mute / Captions / Switch / End.
+- Pumpkin: the Home pumpkin's own baked layers (StageCompositor, not changed) behind the shoulder, placed from the person's matte box, blurred, rots for the declining self, number relights over 600 ms; small pumpkins on the end card. 9 placement and blend tests.
+- Loading: The Reckoning (skeleton at a desk, vectors, skippable) then a calm loop (candle, embers, fog, hum at 6 breaths a minute) with /lab/status lines; prepared futures cached per photo.
+- End card: both faces, labels, pumpkins, "N years apart", one best_next_step action with a WorkManager reminder at 22:30 (POST_NOTIFICATIONS added).
+- On-device fallback: transparent output (MediaPipe selfie segmenter, Apache 2.0, added to assets), procedural creases (nasolabial, marionette, crow's feet, forehead) anchored to the warped landmarks each frame, lips, eyes and nostrils excluded by stencil plus a feathered mask. The three aging PNGs moved to art/aging-textures-unused (not deleted). Lip-polygon tests for open and closed mouth.
+- Demo mode (debug): "Save this lab call as the demo" copies the clip cache; demo calls play from those files and keep chips working without Colab.
+- 51 future-self tests, 14 lab-core tests and 23 tools tests pass. Debug APK builds (205 MB).
+
+## Raw Health Probe readable
+Text was black on the dark screen: the probe now sets light content colours. Only ProbeScreen.kt changed.
+
+## Ghost Doctor chat: info icon and no suggestions with the keyboard up
+Replies that used tools show a small "i" in the bubble's top right corner (opens the same lab sheet) instead of the "Calculated in the lab" line. The suggested-question row hides while the keyboard is up.
+
+## Ghost Doctor chat: scroll with the keyboard and tighter bubbles
+The list scrolls to the newest message when the keyboard opens or closes. Bubble padding, corner radius, line height and the gap between messages are smaller.
+
+## Ghost Doctor Memory (spec ghost-doctor-memory)
+Chats are saved in Room (database v4, auto-migration): visits, messages, prescriptions, goals. A new visit starts on a new day or after 4 h idle. Each request sends the current visit's last 20 messages plus a DoctorMemory block (at most 2400 characters). Ended visits are summarised through the existing Worker tools route (JSON, validated, 5-line fallback). Advice is scored with get_habit_history on the first message of a visit. UI: date headers, New consultation, menu with "Doctor remembers me" and "Burn the records" (confirm and burn animation), cured stamps, privacy line. Pure logic is in shared/src/.../core/memory with 11 unit tests. The toggle is in the chat menu, because About must not change.
+
+## Heartbeat Requiem v2: spec, Worker /music relay, NightScoreMapper (spec heartbeat-requiem-v2)
+Worker: WebSocket route /music with the app token, relay to Lyria RealTime, 120 s cap, 64 KB client message cap (test_music.mjs, 6 tests). Shared core: Genre list, NightScoreMapper (30 segments, BPM 60..140, stage layers, spike accents, 2.5 s lead), stage inference, cache key, SessionGuard, ConnectGate (10 s). 10 unit tests. The phone client, player, scene and video export are not built yet.
+
+## Heartbeat Requiem v2: phone side (spec heartbeat-requiem-v2)
+New package requiem/v2: LyriaClient (WebSocket to the Worker /music), LiveRequiem (stream to AudioTrack and record to AAC, 10 s connect gate, one session), AacRecorder, RequiemScene (phonograph, stage sky, scrolling HR line, hour ticks, spike ghosts, end frame; reduced motion shows a static scene with a progress bar), VideoExporter (1080x1920 H.264 + the cached AAC). New RequiemV2ViewModel and RequiemV2Card (genre picker with Wind down tag, haunt toggle, haptics toggle, disclosure, previews) replace the v1 card on Trends; the v1 synth is the offline fallback. Not compiled or run yet.

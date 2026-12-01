@@ -6,12 +6,33 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Heart in a Jar (spec heart-in-a-jar): fingertip pulse with the back camera and flash; frames
+         stay in memory. Optional write of the reading to Health Connect. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Future Self Call (spec future-self-call): your voice to Gemini Live during a call only. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Future self v2: the end card's "Remind me" (a local notification tonight). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
+    <!-- Heartbeat Requiem (spec heartbeat-requiem): read last night's sleep and heart rate, on the phone only. -->
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+    <!-- Bedroom Ghosts (spec bedroom-ghosts BG-2.2): AR is optional, so the app installs without ARCore. -->
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" tools:replace="android:required" />
+
     <!-- Samsung Health permissions -->
     <uses-permission android:name="com.samsung.android.providers.context.permission.WRITE_USE_APP_FEATURE_SURVEY" />
 
     <queries>
         <package android:name="com.sec.android.app.shealth" />
         <package android:name="com.samsung.android.wear.shealth" />
+        <package android:name="com.google.android.apps.healthdata" />
     </queries>
 
     <application
@@ -26,6 +47,8 @@
             android:name="com.watchage.MainActivity"
             android:exported="true"
             android:screenOrientation="portrait"
+            android:supportsPictureInPicture="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -38,7 +61,23 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="hauntspan" android:host="home" />
             </intent-filter>
+            <!-- Health Connect asks the app to explain its permission (Android 13 and older). -->
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
         </activity>
+
+        <!-- Health Connect permission usage (Android 14+). -->
+        <activity-alias
+            android:name="ViewPermissionUsageActivity"
+            android:exported="true"
+            android:targetActivity="com.watchage.MainActivity"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- Disable default WorkManager initializer for Hilt on-demand initialization -->
         <provider
@@ -62,6 +101,19 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/portrait_paths" />
+        </provider>
+
+        <meta-data android:name="com.google.ar.core" android:value="optional" tools:replace="android:value" />
+
+        <!-- Heartbeat Requiem: the saved WAV is shared through this provider (spec heartbeat-requiem HR-4.2). -->
+        <provider
+            android:name="com.watchage.requiem.RequiemFileProvider"
+            android:authorities="${applicationId}.requiem"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/requiem_paths" />
         </provider>
 
         <!-- Samsung Health data type permissions -->

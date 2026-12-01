@@ -12,12 +12,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.watchage.data.db.HealthSnapshot
 import com.watchage.ui.theme.AmberAccent
 import com.watchage.ui.theme.HauntedDarkGray
+import com.watchage.ui.theme.Premium
 
 @Composable
 fun ProbeScreen(viewModel: ProbeViewModel = hiltViewModel()) {
     val snapshot by viewModel.latestSnapshot.collectAsState()
     val status by viewModel.exportStatus.collectAsState()
 
+    CompositionLocalProvider(LocalContentColor provides Premium.TextPrimary) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -53,6 +55,7 @@ fun ProbeScreen(viewModel: ProbeViewModel = hiltViewModel()) {
             Text(it, style = MaterialTheme.typography.bodySmall)
         }
     }
+    }
 }
 
 @Composable
@@ -65,10 +68,10 @@ private fun ProbeTable(s: HealthSnapshot) {
                 .padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(value, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = Premium.TextSecondary)
+            Text(value, style = MaterialTheme.typography.bodyMedium, color = Premium.TextPrimary)
         }
-        HorizontalDivider()
+        HorizontalDivider(color = Premium.CardEdge)
     }
 
     Row("Date", s.date)

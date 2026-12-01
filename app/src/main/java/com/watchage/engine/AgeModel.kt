@@ -41,6 +41,22 @@ sealed class AgeResult {
     ) : AgeResult()
 }
 
+/** Window averages of the nine habits, in the units [AgeModel] uses. Null = no data. */
+data class HabitAverages(
+    val sleepDurationHours: Double? = null,
+    val sleepRegularityIndex: Double? = null,
+    val stepsPerDay: Double? = null,
+    val zonesLowMinPerWeek: Double? = null,
+    val zonesHighMinPerWeek: Double? = null,
+    val strengthMinPerWeek: Double? = null,
+    val vo2MaxMlKgMin: Double? = null,
+    val restingHrBpm: Double? = null,
+    val leanMassFraction: Double? = null
+)
+
+/** [AgeModel.pointEstimate]: equivalent age, the clamped shift, and years per metric key. */
+data class PointEstimate(val equivalentAge: Double, val shiftYears: Double, val perMetricYears: Map<String, Double>)
+
 /**
  * AgeModel — implements the evidence-based mortality risk hazard aggregation model.
  *
@@ -57,6 +73,60 @@ sealed class AgeResult {
  *   9. Pace of aging: 30-day projection held for 6 months, clamped [-1.0x, 3.0x].
  */
 object AgeModel {
+
+    /**
+     * The model's point estimate from window averages: ln(HR) per metric, cluster combination,
+     * clamp to ±10 years. [compute] uses this for its equivalent age and per-metric years, so the two
+     * can never disagree. Read-only; no new maths.
+     */
+    fun pointEstimate(a: HabitAverages, chronologicalAge: Double, isMale: Boolean = true): PointEstimate {
+        val lnHrSleepDuration = sleepDurationLnHr(a.sleepDurationHours)
+        val lnHrSleepConsistency = sleepConsistencyLnHr(a.sleepRegularityIndex)
+        val lnHrSteps = stepsLnHr(a.stepsPerDay, chronologicalAge)
+        val lnHrZonesLow = hrZonesLowLnHr(a.zonesLowMinPerWeek, chronologicalAge)
+        val lnHrZonesHigh = hrZonesHighLnHr(a.zonesHighMinPerWeek, chronologicalAge)
+        val lnHrStrength = strengthLnHr(a.strengthMinPerWeek)
+        val lnHrVo2 = vo2MaxLnHr(a.vo2MaxMlKgMin, restingHr = a.restingHrBpm, chronologicalAge = chronologicalAge, isMale = isMale)
+        val lnHrRestingHr = restingHrLnHr(a.restingHrBpm, isMale = isMale)
+        val lnHrLeanMass = leanMassLnHr(a.leanMassFraction, isMale = isMale)
+
+        val fitnessCluster = combineCluster(listOf(lnHrVo2, lnHrRestingHr, lnHrLeanMass))
+        val activityCluster = combineCluster(listOf(lnHrSteps, lnHrZonesLow, lnHrZonesHigh, lnHrStrength))
+        val sleepCluster = combineCluster(listOf(lnHrSleepConsistency, lnHrSleepDuration))
+
+        val totalLnHr = fitnessCluster + activityCluster + sleepCluster
+        val rawShift = Evidence.YEARS_PER_LN_HR * totalLnHr
+        val clampedShift = rawShift.coerceIn(-Evidence.CLAMP_YEARS, Evidence.CLAMP_YEARS)
+
+        val perMetricYears = mapOf(
+            "sleep_duration" to Evidence.YEARS_PER_LN_HR * lnHrSleepDuration,
+            "sleep_consistency" to Evidence.YEARS_PER_LN_HR * lnHrSleepConsistency,
+            "steps" to Evidence.YEARS_PER_LN_HR * lnHrSteps,
+            "hr_zones_low" to Evidence.YEARS_PER_LN_HR * lnHrZonesLow,
+            "hr_zones_high" to Evidence.YEARS_PER_LN_HR * lnHrZonesHigh,
+            "strength" to Evidence.YEARS_PER_LN_HR * lnHrStrength,
+            "vo2max" to Evidence.YEARS_PER_LN_HR * lnHrVo2,
+            "resting_hr" to Evidence.YEARS_PER_LN_HR * lnHrRestingHr,
+            "lean_mass" to Evidence.YEARS_PER_LN_HR * lnHrLeanMass
+        )
+        return PointEstimate(chronologicalAge + clampedShift, clampedShift, perMetricYears)
+    }
+
+    /** The window averages [compute] feeds the model, for read-only tools (same rule: mean of non-null days). */
+    fun windowAverages(snapshots: List<HealthSnapshot>): HabitAverages {
+        val window = snapshots.takeLast(Evidence.TOTAL_HISTORY_DAYS)
+        return HabitAverages(
+            sleepDurationHours = window.mapNotNull { it.sleepDurationHours }.averageOrNull(),
+            sleepRegularityIndex = window.mapNotNull { it.sleepRegularityIndex }.averageOrNull(),
+            stepsPerDay = window.mapNotNull { it.stepsPerDay }.averageOrNull(),
+            zonesLowMinPerWeek = window.mapNotNull { it.hrZonesLowMinPerWeek }.averageOrNull(),
+            zonesHighMinPerWeek = window.mapNotNull { it.hrZonesHighMinPerWeek }.averageOrNull(),
+            strengthMinPerWeek = window.mapNotNull { it.strengthMinPerWeek }.averageOrNull(),
+            vo2MaxMlKgMin = window.mapNotNull { it.vo2MaxMlKgMin }.averageOrNull(),
+            restingHrBpm = window.mapNotNull { it.restingHrBpm }.averageOrNull(),
+            leanMassFraction = window.mapNotNull { it.leanMassFraction }.averageOrNull()
+        )
+    }
 
     fun compute(
         snapshots: List<HealthSnapshot>,
@@ -99,39 +169,19 @@ object AgeModel {
             )
         }
 
-        // Compute ln(HR) for all 9 metrics
-        val lnHrSleepDuration = sleepDurationLnHr(avgSleepDuration)
-        val lnHrSleepConsistency = sleepConsistencyLnHr(avgSRI)
-        val lnHrSteps = stepsLnHr(avgSteps, chronologicalAge)
-        val lnHrZonesLow = hrZonesLowLnHr(avgZonesLow, chronologicalAge)
-        val lnHrZonesHigh = hrZonesHighLnHr(avgZonesHigh, chronologicalAge)
-        val lnHrStrength = strengthLnHr(avgStrength)
-        val lnHrVo2 = vo2MaxLnHr(avgVo2, restingHr = avgRestingHr, chronologicalAge = chronologicalAge, isMale = isMale)
-        val lnHrRestingHr = restingHrLnHr(avgRestingHr, isMale = isMale)
-        val lnHrLeanMass = leanMassLnHr(avgLeanMass, isMale = isMale)
-
-        // Cluster combination (SPEC Sec 3.2, 7.4)
-        val fitnessCluster = combineCluster(listOf(lnHrVo2, lnHrRestingHr, lnHrLeanMass))
-        val activityCluster = combineCluster(listOf(lnHrSteps, lnHrZonesLow, lnHrZonesHigh, lnHrStrength))
-        val sleepCluster = combineCluster(listOf(lnHrSleepConsistency, lnHrSleepDuration))
-
-        val totalLnHr = fitnessCluster + activityCluster + sleepCluster
-        val rawShift = Evidence.YEARS_PER_LN_HR * totalLnHr
-        val clampedShift = rawShift.coerceIn(-Evidence.CLAMP_YEARS, Evidence.CLAMP_YEARS)
-        val weeklyAge = chronologicalAge + clampedShift
-
-        // Individual metric deltas for Breakdown UI
-        val perMetricYears = mapOf(
-            "sleep_duration" to Evidence.YEARS_PER_LN_HR * lnHrSleepDuration,
-            "sleep_consistency" to Evidence.YEARS_PER_LN_HR * lnHrSleepConsistency,
-            "steps" to Evidence.YEARS_PER_LN_HR * lnHrSteps,
-            "hr_zones_low" to Evidence.YEARS_PER_LN_HR * lnHrZonesLow,
-            "hr_zones_high" to Evidence.YEARS_PER_LN_HR * lnHrZonesHigh,
-            "strength" to Evidence.YEARS_PER_LN_HR * lnHrStrength,
-            "vo2max" to Evidence.YEARS_PER_LN_HR * lnHrVo2,
-            "resting_hr" to Evidence.YEARS_PER_LN_HR * lnHrRestingHr,
-            "lean_mass" to Evidence.YEARS_PER_LN_HR * lnHrLeanMass
+        // ln(HR) per metric, clusters, clamp and per-metric years (SPEC Sec 3.2, 7.4), in one helper
+        // so the Ghost Doctor's tools (spec ghost-doctor-tools) run exactly the same steps.
+        val point = pointEstimate(
+            HabitAverages(
+                sleepDurationHours = avgSleepDuration, sleepRegularityIndex = avgSRI, stepsPerDay = avgSteps,
+                zonesLowMinPerWeek = avgZonesLow, zonesHighMinPerWeek = avgZonesHigh, strengthMinPerWeek = avgStrength,
+                vo2MaxMlKgMin = avgVo2, restingHrBpm = avgRestingHr, leanMassFraction = avgLeanMass
+            ),
+            chronologicalAge, isMale
         )
+        val clampedShift = point.shiftYears
+        val weeklyAge = point.equivalentAge
+        val perMetricYears = point.perMetricYears
 
         // Monte Carlo 1,000 draws over study 95% CIs + VO2 noise (SPEC Sec 3.5, 8.3)
         val (rangeLow, rangeHigh) = monteCarloRange(
