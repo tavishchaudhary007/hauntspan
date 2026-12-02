@@ -10,7 +10,8 @@ import threading
 _DEFAULTS: dict[str, tuple[str, bool]] = {
     "fp16": ("LAB_FP16", True),                    # Chatterbox under float16 autocast (off = today's float32 voice)
     "source_cache": ("LAB_SOURCE_CACHE", True),    # LivePortrait source features once per face
-    "fast_prep": ("LAB_FAST_PREP", True),          # batched face detection, parsing and VAE encode
+    "fast_prep": ("LAB_FAST_PREP", True),          # batched face parsing and VAE encode (MuseTalk prep)
+    "fast_detect": ("LAB_FAST_DETECT", True),      # face detection in several threads (LAB_DETECT_THREADS, default 4)
     "nvenc": ("LAB_NVENC", True),                  # h264_nvenc encode with libx264 fallback
     "overlap": ("LAB_OVERLAP", True),              # TTS of the next sentence while the MuseTalk lane works
 }
@@ -57,3 +58,4 @@ def update(changes: dict) -> dict[str, bool]:
 def reset() -> None:
     with _lock:
         _load()
+

@@ -169,7 +169,7 @@ class SpeakRequest(BaseModel):
 class SelfCheckRequest(BaseModel):
     session_id: str
     timeline: str
-    name: str                              # "source_cache" (spec lab-call-speed SP-3); later tasks add theirs
+    name: str                              # "source_cache", "fast_prep" (spec lab-call-speed); later tasks add theirs
 
 
 class CancelRequest(BaseModel):
@@ -262,7 +262,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         except TypeError as e:
             raise HTTPException(status_code=400, detail=f"flag {e.args[0]} must be true or false") from e
 
-    SELF_CHECKS = {"source_cache": "check_source_cache"}
+    SELF_CHECKS = {"source_cache": "check_source_cache", "fast_prep": "check_fast_prep"}
 
     @app.post("/selfcheck", dependencies=[Depends(auth)])
     def selfcheck(req: SelfCheckRequest) -> dict:
@@ -1099,4 +1099,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 

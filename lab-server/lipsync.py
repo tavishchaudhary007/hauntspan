@@ -13,6 +13,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import flags
+import musetalk_fast as fast
 import timing
 
 FPS = 25
@@ -61,8 +63,11 @@ class LipSyncer:
         try:
             d = Path("models")
             self.mp = mp
-            self.landmarker = FaceLandmarker.create_from_options(FaceLandmarkerOptions(
-                base_options=BaseOptions(model_asset_path=str(face_landmarker)), running_mode=RunningMode.IMAGE, num_faces=1))
+            self._FaceLandmarker = FaceLandmarker
+            self._landmarker_options = FaceLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=str(face_landmarker)), running_mode=RunningMode.IMAGE, num_faces=1)
+            self.landmarker = FaceLandmarker.create_from_options(self._landmarker_options)
+            self._landmarkers = [self.landmarker]          # more are made on first use (spec lab-call-speed SP-4: one per detection thread)
             self.torch, self.datagen = torch, datagen
             self.prepare_material, self.blend = get_image_prepare_material, get_image_blending
             self.device = torch.device("cuda")
@@ -86,12 +91,33 @@ class LipSyncer:
         # Narrow cheeks and a lower top edge: MuseTalk edits only the mouth region (FSV2-4.3).
         self.fp = FaceParsing(left_cheek_width=MOUTH_CHEEK_WIDTH, right_cheek_width=MOUTH_CHEEK_WIDTH)
         self.batch = batch_size
+        # SP-4 batch sizes and detection threads (task 5 probes the batches at warm-up; these are the starting values).
+        import os
+        self.vae_batch = int(os.environ.get("LAB_VAE_BATCH", "16"))
+        self.parse_batch = int(os.environ.get("LAB_PARSE_BATCH", "16"))
+        self._detect_threads = max(1, int(os.environ.get("LAB_DETECT_THREADS", "4")))
         self.avatars: dict[str, Avatar] = {}
 
-    def _avatar(self, base: Path) -> Avatar:
-        key = str(base)
-        if key in self.avatars:
-            return self.avatars[key]
+    # ------------------------------------------------------------------ per-line prep (spec lab-call-speed SP-4)
+
+    def _make_landmarker(self):
+        return self._FaceLandmarker.create_from_options(self._landmarker_options)
+
+    def _detectors(self, n: int) -> list:
+        """[n] detect functions, each with its own MediaPipe landmarker (made on first use); one thread uses one at a time."""
+        while len(self._landmarkers) < n:
+            self._landmarkers.append(self._make_landmarker())
+        return [lambda f, lm=lm: self._detect_one(lm, f) for lm in self._landmarkers[:n]]
+
+    def _detect_one(self, landmarker, f):
+        res = landmarker.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))))
+        if not res.face_landmarks:
+            return None
+        h, w = f.shape[:2]
+        pts = np.array([[p.x * w, p.y * h] for p in res.face_landmarks[0]], np.float32)
+        return face_box(pts, h)
+
+    def _read(self, base: Path) -> list:
         cap = cv2.VideoCapture(str(base))
         frames = []
         with timing.stage("mt.read"):
@@ -101,34 +127,96 @@ class LipSyncer:
                     break
                 frames.append(f)
         cap.release()
-        coords = []
-        last = None
-        for f in frames:
-            with timing.stage("mt.detect"):
-                res = self.landmarker.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))))
-                if res.face_landmarks:
-                    h, w = f.shape[:2]
-                    pts = np.array([[p.x * w, p.y * h] for p in res.face_landmarks[0]], np.float32)
-                    last = face_box(pts, h)
-            if last is None:
-                raise ValueError("no face in the idle loop")
-            coords.append(list(last))
+        return frames
+
+    def _boxes(self, frames, threads: int | None = None) -> list:
+        """A face box for every frame (detection on every frame; a frame with no face keeps the last box)."""
+        n = (self._detect_threads if flags.get("fast_detect") else 1) if threads is None else threads
+        with timing.stage("mt.detect"):
+            return fast.carry_last(fast.detect_boxes(frames, self._detectors(max(1, n))))
+
+    @staticmethod
+    def _coords(frames, boxes) -> list:
+        """v1.5 adds a margin under the chin."""
+        return [[x1, y1, x2, min(y2 + 10, f.shape[0])] for (x1, y1, x2, y2), f in zip(boxes, frames)]
+
+    @staticmethod
+    def _crops(frames, coords) -> list:
+        return [cv2.resize(f[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4) for f, (x1, y1, x2, y2) in zip(frames, coords)]
+
+    def _net_run(self, imgs):
+        """MuseTalk's BiSeNet face parser on a batch of 512 px crops: the class map of each (what FaceParsing computes one at a time)."""
+        torch = self.torch
+        with torch.no_grad():
+            x = torch.stack([self.fp.preprocess(im) for im in imgs]).to(self.device)
+            return self.fp.net(x)[0].argmax(dim=1).to(torch.uint8).cpu().numpy()
+
+    def _jaw_post(self, parsing):
+        return fast.jaw_postprocess(parsing, self.fp.kernel, self.fp.cheek_kernel, self.fp.cheek_mask)
+
+    def _prepare(self, frames, fast_path: bool | None = None):
+        """(coords, latents, masks, mask boxes) of [frames]. The batched path when the fast_prep flag is on; any error falls back to
+        MuseTalk's own per-frame code, so a line never fails because of the optimisation."""
+        coords = self._coords(frames, self._boxes(frames))
+        crops = self._crops(frames, coords)
+        if flags.get("fast_prep") if fast_path is None else fast_path:
+            try:
+                with timing.stage("mt.vae_encode"):
+                    latents = fast.latents_batched(self.vae, self.torch, crops, self.vae_batch)
+                with timing.stage("mt.parse"):
+                    parse = lambda larges: fast.parse_many(larges, self._net_run, self._jaw_post, self.parse_batch)   # noqa: E731
+                    mats = fast.materials_batched(frames, coords, parse, MOUTH_UPPER_BOUNDARY)
+                return coords, latents, [m for m, _ in mats], [b for _, b in mats]
+            except Exception as e:      # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                print(f"[fast-prep] fell back to the per-frame path: {type(e).__name__}", flush=True)
         latents, masks, boxes = [], [], []
-        for i, (box, frame) in enumerate(zip(coords, frames)):
-            x1, y1, x2, y2 = box
-            y2 = min(y2 + 10, frame.shape[0])               # v1.5 extra margin
-            coords[i] = [x1, y1, x2, y2]
-            crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
+        for crop, frame, (x1, y1, x2, y2) in zip(crops, frames, coords):
             with timing.stage("mt.vae_encode"):
                 latents.append(self.vae.get_latents_for_unet(crop))
             with timing.stage("mt.parse"):
                 mask, crop_box = self.prepare_material(frame, [x1, y1, x2, y2], upper_boundary_ratio=MOUTH_UPPER_BOUNDARY, fp=self.fp, mode="jaw")
             masks.append(mask)
             boxes.append(crop_box)
+        return coords, latents, masks, boxes
+
+    def _avatar(self, base: Path) -> Avatar:
+        key = str(base)
+        if key in self.avatars:
+            return self.avatars[key]
+        frames = self._read(base)
+        coords, latents, masks, boxes = self._prepare(frames)
         av = Avatar(frames, coords, latents, masks, boxes)
         self.avatars[key] = av
         return av
 
+    def check_fast_prep(self, video: Path, n: int = 25) -> dict:
+        """Spec lab-call-speed SP-4 self-check (cell 7d): the first [n] frames of [video] prepared the per-frame way and the fast way,
+        with seconds per step and how far the results differ (face boxes in px, masks 0 to 255, VAE latent means)."""
+        import time
+        frames = self._read(video)[:n]
+        res: dict = {"frames": len(frames), "detect_threads": self._detect_threads, "vae_batch": self.vae_batch, "parse_batch": self.parse_batch}
+        t = time.perf_counter(); seq = fast.carry_last(fast.detect_boxes(frames, self._detectors(1)))
+        res["detect_seconds_1_thread"] = round(time.perf_counter() - t, 2)
+        t = time.perf_counter(); par = fast.carry_last(fast.detect_boxes(frames, self._detectors(max(1, self._detect_threads))))
+        res["detect_seconds_threads"] = round(time.perf_counter() - t, 2)
+        res["box_max_diff_px"] = int(max(abs(a - b) for x, y in zip(seq, par) for a, b in zip(x, y)))
+        coords = self._coords(frames, par)
+        crops = self._crops(frames, coords)
+        torch = self.torch
+        t = time.perf_counter(); slow = self._prepare(frames, fast_path=False); torch.cuda.synchronize()
+        res["prep_seconds_per_frame_path"] = round(time.perf_counter() - t, 2)
+        t = time.perf_counter(); quick = self._prepare(frames, fast_path=True); torch.cuda.synchronize()
+        res["prep_seconds_fast_path"] = round(time.perf_counter() - t, 2)
+        d = [np.abs(a.astype(np.int16) - b.astype(np.int16)) for a, b in zip(slow[2], quick[2])]
+        res["mask_max_abs"] = int(max(x.max() for x in d))
+        res["mask_mean_abs"] = round(float(np.mean([x.mean() for x in d])), 4)
+        res["mask_boxes_equal"] = slow[3] == quick[3]
+        one = fast.latent_means(self.vae, torch, crops, 1)
+        many = fast.latent_means(self.vae, torch, crops, self.vae_batch)
+        res["latent_mean_max_abs"] = round(float(max((a - b).abs().max().item() for a, b in zip(one, many))), 5)
+        return res
     def lipsync(self, base: Path, start_s: float, audio: Path, out: Path) -> Path:
         av = self._avatar(base)
         n = len(av.frames)
@@ -165,3 +253,5 @@ class LipSyncer:
                             "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(out)], check=True)
         silent.unlink(missing_ok=True)
         return out
+
+

@@ -94,7 +94,7 @@ def test_wrap_timed_wraps_what_exists_skips_the_rest_and_never_wraps_twice():
 
 def test_flags_defaults_updates_and_errors(monkeypatch):
     flags.reset()
-    assert flags.snapshot() == {"fp16": True, "source_cache": True, "fast_prep": True, "nvenc": True, "overlap": True}
+    assert flags.snapshot() == {"fp16": True, "source_cache": True, "fast_prep": True, "fast_detect": True, "nvenc": True, "overlap": True}
     assert flags.update({"fp16": False})["fp16"] is False and flags.get("fp16") is False
     with pytest.raises(KeyError):
         flags.update({"warp_speed": True})
@@ -163,3 +163,4 @@ def test_benchmark_parses_its_request_and_builds_the_table():
     text = benchmark.table(report, 40.2, 40.5)
     assert "tts.generate" in text and "mt.detect" in text and "x90" in text
     assert "face detection is 30 % of the line" in text and "first_frame 33.0 s" in text
+
