@@ -41,6 +41,10 @@ class RealModels:
         animator = Animator(_env("LIVEPORTRAIT_DIR", "/content/LivePortrait"))
         lips = LipSyncer(_env("MUSETALK_DIR", "/content/MuseTalk"), face_landmarker=landmarker)
         comp = Compositor(w / "selfie_segmenter.tflite")
+        # Spec lab-call-speed SP-1: stage timers wait for the GPU at both ends, so a stage's seconds are its own (a few ms each).
+        if os.environ.get("LAB_TIMING_SYNC", "1") == "1":
+            import timing
+            timing.set_sync(torch.cuda.synchronize)
         return cls(ager, voice, animator, lips, comp, torch.cuda.get_device_name(0))
 
     # ---------------------------------------------------------------- server.Models
@@ -84,7 +88,9 @@ class RealModels:
     def age_voice(self, src, out, looks, real, seed):
         """RR-1: the aged WAV; returns the settings used (a dict for call_meta.json)."""
         import aged_voice
-        return aged_voice.as_dict(aged_voice.age_voice(src, out, looks, real, seed))
+        import timing
+        with timing.stage("age_voice.compute"):
+            return aged_voice.as_dict(aged_voice.age_voice(src, out, looks, real, seed))
 
     def animate_track(self, face, track, out):
         """RR-2: LivePortrait driven by a generated motion track."""

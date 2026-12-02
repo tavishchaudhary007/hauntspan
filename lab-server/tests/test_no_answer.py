@@ -1,4 +1,4 @@
-﻿"""Spec lab-call-no-answer NA-1, NA-2, NA-5 (lab side): one /speak at a time per session, cancel, request ids, logs."""
+"""Spec lab-call-no-answer NA-1, NA-2, NA-5 (lab side): one /speak at a time per session, cancel, request ids, logs."""
 import json
 import threading
 import time

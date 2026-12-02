@@ -1,4 +1,4 @@
-﻿"""Spec lab-call-phone-cache: archive safety, voice_conds round trip, the session cache routes."""
+"""Spec lab-call-phone-cache: archive safety, voice_conds round trip, the session cache routes."""
 import pickle
 import zipfile
 

@@ -10,6 +10,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import timing
+
 # (pitch factor, tempo factor) per timeline.
 TIMELINE_VOICE = {
     # The declining self: slightly lower, about 8% slower. The healthy self: the cloned voice as it is.
@@ -49,10 +51,13 @@ class ChatterboxVoice:
 
     def speak(self, text: str, voice: object, timeline: str, out: Path) -> Path:
         self.model.conds = voice
-        wav = self.model.generate(text, exaggeration=0.4, cfg_weight=0.5)
+        with timing.stage("tts.generate"):
+            wav = self.model.generate(text, exaggeration=0.4, cfg_weight=0.5)
         raw = out.with_name(out.stem + "_raw.wav")
-        self.torchaudio.save(str(raw), wav, self.model.sr)
-        shift(raw, timeline, out)
+        with timing.stage("tts.save"):
+            self.torchaudio.save(str(raw), wav, self.model.sr)
+        with timing.stage("tts.shift"):
+            shift(raw, timeline, out)
         raw.unlink(missing_ok=True)
         return out
 

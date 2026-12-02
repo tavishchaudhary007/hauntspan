@@ -13,6 +13,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import timing
+
 FPS = 25
 
 # Mouth-only blending (FSV2-4.3): MuseTalk's defaults are 90 px cheeks and the top at 0.5 of the face box.
@@ -92,20 +94,22 @@ class LipSyncer:
             return self.avatars[key]
         cap = cv2.VideoCapture(str(base))
         frames = []
-        while True:
-            ok, f = cap.read()
-            if not ok:
-                break
-            frames.append(f)
+        with timing.stage("mt.read"):
+            while True:
+                ok, f = cap.read()
+                if not ok:
+                    break
+                frames.append(f)
         cap.release()
         coords = []
         last = None
         for f in frames:
-            res = self.landmarker.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))))
-            if res.face_landmarks:
-                h, w = f.shape[:2]
-                pts = np.array([[p.x * w, p.y * h] for p in res.face_landmarks[0]], np.float32)
-                last = face_box(pts, h)
+            with timing.stage("mt.detect"):
+                res = self.landmarker.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))))
+                if res.face_landmarks:
+                    h, w = f.shape[:2]
+                    pts = np.array([[p.x * w, p.y * h] for p in res.face_landmarks[0]], np.float32)
+                    last = face_box(pts, h)
             if last is None:
                 raise ValueError("no face in the idle loop")
             coords.append(list(last))
@@ -115,8 +119,10 @@ class LipSyncer:
             y2 = min(y2 + 10, frame.shape[0])               # v1.5 extra margin
             coords[i] = [x1, y1, x2, y2]
             crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
-            latents.append(self.vae.get_latents_for_unet(crop))
-            mask, crop_box = self.prepare_material(frame, [x1, y1, x2, y2], upper_boundary_ratio=MOUTH_UPPER_BOUNDARY, fp=self.fp, mode="jaw")
+            with timing.stage("mt.vae_encode"):
+                latents.append(self.vae.get_latents_for_unet(crop))
+            with timing.stage("mt.parse"):
+                mask, crop_box = self.prepare_material(frame, [x1, y1, x2, y2], upper_boundary_ratio=MOUTH_UPPER_BOUNDARY, fp=self.fp, mode="jaw")
             masks.append(mask)
             boxes.append(crop_box)
         av = Avatar(frames, coords, latents, masks, boxes)
@@ -130,25 +136,32 @@ class LipSyncer:
         rot = lambda xs: xs[start:] + xs[:start]   # noqa: E731
         frames, coords, latents, masks, boxes = map(rot, (av.frames, av.coords, av.latents, av.masks, av.mask_boxes))
         dtype = self.unet.model.dtype
-        feats, length = self.audio.get_audio_feature(str(audio), weight_dtype=dtype)
-        chunks = self.audio.get_whisper_chunk(feats, self.device, dtype, self.whisper, length, fps=FPS,
-                                              audio_padding_length_left=2, audio_padding_length_right=2)
+        with timing.stage("mt.whisper"):
+            feats, length = self.audio.get_audio_feature(str(audio), weight_dtype=dtype)
+            chunks = self.audio.get_whisper_chunk(feats, self.device, dtype, self.whisper, length, fps=FPS,
+                                                  audio_padding_length_left=2, audio_padding_length_right=2)
         h, w = frames[0].shape[:2]
         silent = out.with_name(out.stem + "_v.mp4")
         writer = cv2.VideoWriter(str(silent), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (w, h))
         idx = 0
         with self.torch.no_grad():
             for wb, lb in self.datagen(chunks, latents, self.batch):
-                feat = self.pe(wb.to(self.device))
-                pred = self.unet.model(lb.to(device=self.device, dtype=dtype), self.timesteps, encoder_hidden_states=feat).sample
-                for res in self.vae.decode_latents(pred.to(dtype=self.vae.vae.dtype)):
-                    i = idx % n
-                    x1, y1, x2, y2 = coords[i]
-                    face = cv2.resize(res.astype(np.uint8), (x2 - x1, y2 - y1))
-                    writer.write(self.blend(frames[i].copy(), face, coords[i], masks[i], boxes[i]))
+                with timing.stage("mt.unet"):
+                    feat = self.pe(wb.to(self.device))
+                    pred = self.unet.model(lb.to(device=self.device, dtype=dtype), self.timesteps, encoder_hidden_states=feat).sample
+                with timing.stage("mt.vae_decode"):
+                    decoded = list(self.vae.decode_latents(pred.to(dtype=self.vae.vae.dtype)))
+                for res in decoded:
+                    with timing.stage("mt.blend"):
+                        i = idx % n
+                        x1, y1, x2, y2 = coords[i]
+                        face = cv2.resize(res.astype(np.uint8), (x2 - x1, y2 - y1))
+                        writer.write(self.blend(frames[i].copy(), face, coords[i], masks[i], boxes[i]))
+                    timing.mark("first_frame")           # the first lip-synced frame exists
                     idx += 1
         writer.release()
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(silent), "-i", str(audio), "-c:v", "libx264",
-                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(out)], check=True)
+        with timing.stage("mt.mux"):
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(silent), "-i", str(audio), "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(out)], check=True)
         silent.unlink(missing_ok=True)
         return out

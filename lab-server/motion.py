@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import timing
+
 FPS = 25
 NO_REPEAT_S = 30.0          # a segment is never played again within this many seconds (FSV2-4.2)
 SEGMENT_MIN_S, SEGMENT_MAX_S = 2.0, 4.0
@@ -160,6 +162,34 @@ class Animator:
         self.ArgumentConfig = ArgumentConfig
         base = ArgumentConfig(flag_use_half_precision=True).__dict__
         self.pipeline = LivePortraitPipeline(inference_cfg=partial(InferenceConfig, base), crop_cfg=partial(CropConfig, base))
+        self._instrument()
+
+    # LivePortrait's own steps as substages of lp.execute (spec lab-call-speed SP-1). Its code lives in the Colab clone, not here:
+    # a name the pinned commit does not have is skipped, and the line below says which were wrapped and which were not.
+    _STEPS = {
+        "cropper": {"crop_source_image": "lp.source_crop", "crop_driving_video": "lp.driving_crop"},
+        "live_portrait_wrapper": {"prepare_source": "lp.source_prep", "extract_feature_3d": "lp.appearance", "get_kp_info": "lp.kp_info",
+                                  "warp_decode": "lp.warp_decode", "stitching": "lp.stitch", "retarget_eye": "lp.retarget_eye",
+                                  "retarget_lip": "lp.retarget_lip", "parse_output": "lp.parse_output"},
+    }
+    _MODULE_STEPS = {"paste_back": "lp.pasteback", "prepare_paste_back": "lp.pasteback_mask", "images2video": "lp.write_video",
+                     "load_video": "lp.load_video"}
+
+    def _instrument(self) -> None:
+        wrapped, missing = [], []
+        for owner, names in self._STEPS.items():
+            obj = getattr(self.pipeline, owner, None)
+            got = timing.wrap_timed(obj, names)
+            wrapped += [f"{owner}.{a}" for a in got]
+            missing += [f"{owner}.{a}" for a in names if a not in got]
+        try:
+            import src.live_portrait_pipeline as lpp
+            got = timing.wrap_timed(lpp, self._MODULE_STEPS)
+            wrapped += [f"pipeline.{a}" for a in got]
+            missing += [f"pipeline.{a}" for a in self._MODULE_STEPS if a not in got]
+        except Exception as e:      # noqa: BLE001 - timing is optional
+            missing.append(f"module ({type(e).__name__})")
+        print(f"[timing] LivePortrait substages wrapped: {wrapped}; not found: {missing}", flush=True)
 
     def animate(self, face: Path, driving: Path, seconds: float, out: Path, profile: str = "healthy") -> Path:
         work = out.parent / f"lp_{out.stem}"
@@ -171,8 +201,10 @@ class Animator:
             flag_use_half_precision=True, driving_option="pose-friendly", animation_region="all",
             flag_normalize_lip=True, driving_multiplier=PROFILE_AMPLITUDE.get(profile, 1.0),
         )
-        self.pipeline.execute(args)
-        return self._finish(work, out)
+        with timing.stage("lp.execute"):
+            self.pipeline.execute(args)
+        with timing.stage("lp.finish"):
+            return self._finish(work, out)
 
     @staticmethod
     def _finish(work: Path, out: Path) -> Path:
@@ -192,7 +224,10 @@ class Animator:
 
         work = out.parent / f"lp_{out.stem}"
         work.mkdir(exist_ok=True)
-        template = build_template(track, self.open_ratio(face), self._rotation_fn())
+        with timing.stage("lp.open_ratio"):
+            ratio = self.open_ratio(face)
+        with timing.stage("lp.template"):
+            template = build_template(track, ratio, self._rotation_fn())
         pkl = work / "track.pkl"
         with pkl.open("wb") as f:
             pickle.dump(template, f)
@@ -202,8 +237,10 @@ class Animator:
             flag_eye_retargeting=True, flag_lip_retargeting=False, flag_normalize_lip=False, flag_crop_driving_video=False,
             flag_use_half_precision=True, driving_option="pose-friendly", animation_region="all", driving_multiplier=1.0,
         )
-        self.pipeline.execute(args)
-        return self._finish(work, out)
+        with timing.stage("lp.execute"):
+            self.pipeline.execute(args)
+        with timing.stage("lp.finish"):
+            return self._finish(work, out)
 
     def open_ratio(self, face: Path) -> float:
         """How open the source's eyes are, from LivePortrait's own landmark ratio on the source crop. [OPEN_RATIO_DEFAULT]

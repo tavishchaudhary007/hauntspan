@@ -1,0 +1,59 @@
+"""Spec lab-call-speed: the speed flags (lab.fp16, lab.nvenc, ...). Defaults come from the environment at start; the notebook's
+benchmark cell can flip them at run time through the lab's local /flags route, so one Colab session compares a task off and on.
+The route is not in the Worker's list, so the phone and the internet cannot reach it."""
+from __future__ import annotations
+
+import os
+import threading
+
+# name -> (environment variable, default). Each later task of lab-call-speed adds its own name here.
+_DEFAULTS: dict[str, tuple[str, bool]] = {
+    "fp16": ("LAB_FP16", True),                    # Chatterbox under float16 autocast (off = today's float32 voice)
+    "source_cache": ("LAB_SOURCE_CACHE", True),    # LivePortrait source features once per face
+    "fast_prep": ("LAB_FAST_PREP", True),          # batched face detection, parsing and VAE encode
+    "nvenc": ("LAB_NVENC", True),                  # h264_nvenc encode with libx264 fallback
+    "overlap": ("LAB_OVERLAP", True),              # TTS of the next sentence while the MuseTalk lane works
+}
+
+_lock = threading.Lock()
+_values: dict[str, bool] = {}
+
+
+def _truthy(v: str) -> bool:
+    return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _load() -> None:
+    for name, (env, default) in _DEFAULTS.items():
+        raw = os.environ.get(env)
+        _values[name] = default if raw is None or raw == "" else _truthy(raw)
+
+
+_load()
+
+
+def get(name: str) -> bool:
+    with _lock:
+        return _values[name]
+
+
+def snapshot() -> dict[str, bool]:
+    with _lock:
+        return dict(_values)
+
+
+def update(changes: dict) -> dict[str, bool]:
+    """Sets known flags to booleans; raises KeyError for an unknown name and TypeError for a non-boolean."""
+    for k, v in changes.items():
+        if k not in _DEFAULTS:
+            raise KeyError(k)
+        if not isinstance(v, bool):
+            raise TypeError(k)
+    with _lock:
+        _values.update(changes)
+        return dict(_values)
+
+
+def reset() -> None:
+    with _lock:
+        _load()

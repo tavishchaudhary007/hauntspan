@@ -33,6 +33,8 @@ from pydantic import BaseModel, Field
 from cache import TIMELINES, Session, SessionStore, clip_key, split_sentences, valid_clip_name
 import archive
 import captions
+import flags
+import timing
 import voice as voice_mod
 
 SENTENCE_TIMEOUT_S = 90.0
@@ -183,9 +185,9 @@ class PrerenderRequest(BaseModel):
 def create_app(models: Models, store: SessionStore, token: str, sentence_timeout: float = SENTENCE_TIMEOUT_S) -> FastAPI:
     app = FastAPI(title="Hauntspan lab", docs_url=None, redoc_url=None, openapi_url=None)
     # One GPU: model work runs on a single worker so jobs never fight for memory.
-    gpu = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
+    gpu = timing.CtxPool(max_workers=1, thread_name_prefix="gpu")
     # CPU work (the parselmouth ageing) runs here, so the GPU queue is never held by it (spec lab-call-phone-cache PC-5).
-    cpu = cf.ThreadPoolExecutor(max_workers=2, thread_name_prefix="cpu")
+    cpu = timing.CtxPool(max_workers=2, thread_name_prefix="cpu")
     setup_pool = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="setup")
     prerender_jobs: dict[str, dict] = {}
     jobs_lock = threading.Lock()
@@ -239,6 +241,20 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     @app.get("/health", dependencies=[Depends(auth)])
     def health() -> dict:
         return {**models.status(), "versions": cache_versions(), "speak_fallback_s": sentence_timeout}
+
+    @app.get("/flags", dependencies=[Depends(auth)])
+    def get_flags() -> dict:
+        """Spec lab-call-speed: the speed flags as they are now (the benchmark cell reads and flips them; not in the Worker's list)."""
+        return flags.snapshot()
+
+    @app.post("/flags", dependencies=[Depends(auth)])
+    def set_flags(changes: dict) -> dict:
+        try:
+            return flags.update(changes)
+        except KeyError as e:
+            raise HTTPException(status_code=400, detail=f"unknown flag {e.args[0]}") from e
+        except TypeError as e:
+            raise HTTPException(status_code=400, detail=f"flag {e.args[0]} must be true or false") from e
 
     def cache_versions() -> dict:
         """Spec lab-call-phone-cache PC-2: what each cached item kind was built with. A phone item with another version
@@ -684,6 +700,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             voice_mod.shift(raw_take, s.profile(tl), wav)
         else:
             wav = gpu.submit(models.tts, text, s.voice, s.profile(tl), wav).result()
+        timing.mark("first_audio")        # SP-1: the voice (TTS and aged voice) is ready
         if idle_life_on() and hasattr(models, "animate_track"):
             try:
                 return render_with_life(s, tl, text, key, wav, out, progress, tag)
@@ -708,7 +725,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         cached = s.path(f"say_{key}.mp4")
         if cached.exists():
             return cached, True
-        fut = cf.ThreadPoolExecutor(max_workers=1).submit(render_sentence, s, tl, text, None, progress, tag)
+        fut = timing.CtxPool(max_workers=1).submit(render_sentence, s, tl, text, None, progress, tag)
         cancel = (progress or {}).get("cancel")
         deadline = time.time() + sentence_timeout
         while True:
@@ -743,7 +760,11 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         # PC-5: the next line starts rendering as soon as this one is ready, while its captions are made and the
         # phone plays it. Same order, same sentences, same contract.
         t_job = time.time()
-        look = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="ahead")
+        timer = timing.StageTimer()                     # SP-1: this request's substage seconds
+        timing.reset_vram_peak()
+        scope = timing.active(timer)
+        scope.__enter__()
+        look = timing.CtxPool(max_workers=1, thread_name_prefix="ahead")
         progs = [{"stage": "queued", "t": time.time(), "cancel": job.cancel} for _ in sentences]
         totals: dict[str, float] = {}
         first_clip = first_lip = None
@@ -825,6 +846,15 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             f = lambda v: "none" if v is None else f"{v:.1f} s"      # noqa: E731
             print(f"[speak] {tag0} summary: {parts or 'no stage ran'}; first clip {f(first_clip)}; first lip-synced {f(first_lip)}; "
                   f"{job.state}; total {time.time() - t_job:.1f} s", flush=True)
+            # SP-1: the same numbers for the benchmark cell to read: wall seconds per stage (queue waiting included), the
+            # compute seconds of each substage (nested names add up inside their parent), the first-time marks.
+            snap = timer.snapshot()
+            if first_clip is not None:
+                snap["marks"]["clip_ready"] = round(first_clip, 3)
+            report = {"state": job.state, "total": round(time.time() - t_job, 3), "stages": {k: round(v, 3) for k, v in totals.items() if v >= 0.005},
+                      "sub": snap["sub"], "calls": snap["calls"], "marks": snap["marks"], "vram_peak_gb": timing.vram_peak_gb(), "flags": flags.snapshot()}
+            print(f"[speak] {tag0} timing {json.dumps(report)}", flush=True)
+            scope.__exit__(None, None, None)
 
     @app.post("/speak", dependencies=[Depends(auth)])
     async def speak(req: SpeakRequest, request: Request) -> StreamingResponse:

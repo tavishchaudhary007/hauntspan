@@ -14,6 +14,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import timing
+
 W, H = 720, 1280
 PACKED_W, PACKED_H = 2 * W, H
 FPS = 25
@@ -85,9 +87,10 @@ class Compositor:
         ))
 
     def mask(self, bgr: np.ndarray) -> np.ndarray:
-        img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-        res = self.seg.segment(img)
-        return res.confidence_masks[0].numpy_view().astype(np.float32)
+        with timing.stage("comp.segment"):
+            img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            res = self.seg.segment(img)
+            return res.confidence_masks[0].numpy_view().astype(np.float32)
 
     def composite(self, person: Path, audio: Path | None, out: Path, breath=None) -> Path:
         """[breath]: optional per-frame stretch amounts (life.Track.breath); the last value is held past its end."""
@@ -99,20 +102,26 @@ class Compositor:
         enc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         i = 0
         while True:
-            ok, f = cap.read()
+            with timing.stage("comp.read"):
+                ok, f = cap.read()
             if not ok:
                 break
             m = self.mask(f)
-            if breath is not None and len(breath):
-                b = float(breath[min(i, len(breath) - 1)])
-                f, m = stretch_bottom(f, b), stretch_bottom(m, b)
-            enc.stdin.write(pack_frame(f, m).tobytes())
+            with timing.stage("comp.pack"):
+                if breath is not None and len(breath):
+                    b = float(breath[min(i, len(breath) - 1)])
+                    f, m = stretch_bottom(f, b), stretch_bottom(m, b)
+                packed = pack_frame(f, m).tobytes()
+            with timing.stage("comp.encode"):
+                enc.stdin.write(packed)
             i += 1
         cap.release()
-        enc.stdin.close()
-        enc.wait()
+        with timing.stage("comp.encode"):
+            enc.stdin.close()
+            enc.wait()
         if audio is not None:
-            ensure_audio(out, audio)
+            with timing.stage("comp.audio"):
+                ensure_audio(out, audio)
         return out
 
 
