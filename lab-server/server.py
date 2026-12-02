@@ -166,6 +166,12 @@ class SpeakRequest(BaseModel):
     request_id: str | None = None          # spec lab-call-no-answer NA-1: optional, the lab makes one when it is missing
 
 
+class SelfCheckRequest(BaseModel):
+    session_id: str
+    timeline: str
+    name: str                              # "source_cache" (spec lab-call-speed SP-3); later tasks add theirs
+
+
 class CancelRequest(BaseModel):
     session_id: str
     request_id: str | None = None          # missing: every running request of the session
@@ -240,7 +246,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
 
     @app.get("/health", dependencies=[Depends(auth)])
     def health() -> dict:
-        return {**models.status(), "versions": cache_versions(), "speak_fallback_s": sentence_timeout}
+        return {**models.status(), "versions": cache_versions(), "speak_fallback_s": sentence_timeout, "warmup": dict(warm)}
 
     @app.get("/flags", dependencies=[Depends(auth)])
     def get_flags() -> dict:
@@ -255,6 +261,33 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             raise HTTPException(status_code=400, detail=f"unknown flag {e.args[0]}") from e
         except TypeError as e:
             raise HTTPException(status_code=400, detail=f"flag {e.args[0]} must be true or false") from e
+
+    SELF_CHECKS = {"source_cache": "check_source_cache"}
+
+    @app.post("/selfcheck", dependencies=[Depends(auth)])
+    def selfcheck(req: SelfCheckRequest) -> dict:
+        """Spec lab-call-speed: a local check the benchmark cell asks for, run on one session's face (not in the Worker's list).
+        source_cache: the same face and motion track rendered with the LivePortrait source cache off and on, frames compared."""
+        s = session_or_404(req.session_id)
+        method = SELF_CHECKS.get(req.name)
+        if method is None:
+            raise HTTPException(status_code=400, detail=f"unknown check {req.name}")
+        fn = getattr(models, method, None)
+        if fn is None:
+            raise HTTPException(status_code=501, detail="this lab has no such check")
+        face = s.path(f"{req.timeline}_face.png")
+        if req.timeline not in TIMELINES or not s.done or not face.exists():
+            raise HTTPException(status_code=409, detail="the session has no face for that timeline yet")
+        import life
+        work = s.path("selfcheck")
+        work.mkdir(exist_ok=True)
+        if not s.render_lock.acquire(timeout=60):
+            raise HTTPException(status_code=409, detail="a request is rendering")
+        try:
+            return gpu.submit(fn, face, life.track(2.0, life.FPS, 7, 0.5), work).result()
+        finally:
+            s.render_lock.release()
+            shutil.rmtree(work, ignore_errors=True)
 
     def cache_versions() -> dict:
         """Spec lab-call-phone-cache PC-2: what each cached item kind was built with. A phone item with another version
@@ -318,6 +351,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     s.clips[tl][name] = clip.name
                     step(f"fillers_{tl}")
             s.stage, s.progress, s.done = "ready", 1.0, True
+            start_warmup(s)
         except Exception as e:     # noqa: BLE001 - the phone only needs the stage that failed
             s.error = f"{s.stage}: {type(e).__name__}"
         finally:
@@ -581,6 +615,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     s.clips[tl][name] = clip.name
                     step(f"fillers_{tl}")
             s.stage, s.progress, s.done = "ready", 1.0, True
+            start_warmup(s)
             print(f"[cache] {s.id[:6]} ready in {time.time() - t0:.1f} s", flush=True)
         except Exception as e:     # noqa: BLE001 - the phone only needs the stage that failed
             traceback.print_exc()
@@ -671,6 +706,51 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         moving.unlink(missing_ok=True)
         person.unlink(missing_ok=True)
         return clip
+
+    # ------------------------------------------------------------------ warm-up (spec lab-call-speed SP-3)
+
+    WARMUP_TEXT = "Hm."
+    warm: dict = {"state": "pending", "seconds": None, "error": None}
+    warm_lock = threading.Lock()
+
+    def warm_up(s: Session) -> None:
+        """One dummy line through the whole pipeline (voice, aged voice, motion, lip sync, composite) on [s]'s face, once per
+        server process, so the first real line does not pay CUDA setup, cuDNN tuning or first-use loading. Gives way to a real
+        request (the render lock is taken only if free), never fails a setup, leaves no file and does not move the idle cursor."""
+        with warm_lock:
+            if warm["state"] != "pending":
+                return
+            warm["state"] = "running"
+        tl = TIMELINES[0]
+        if not s.render_lock.acquire(blocking=False):
+            with warm_lock:
+                warm["state"] = "pending"            # a real request is rendering: warm up after the next session instead
+            return
+        cursor = dict(s.cursor)
+        key = clip_key(s.id, tl, WARMUP_TEXT)
+        t0 = time.time()
+        timer = timing.StageTimer()
+        try:
+            with timing.active(timer):
+                render_sentence(s, tl, WARMUP_TEXT, name="warmup")
+            secs = round(time.time() - t0, 2)
+            with warm_lock:
+                warm.update(state="done", seconds=secs, error=None)
+            print(f"[warmup] {s.id[:6]} one dummy line in {secs} s; substages {json.dumps(timer.snapshot()['sub'])}", flush=True)
+        except Exception as e:      # noqa: BLE001 - a warm-up problem must never break a call
+            traceback.print_exc()
+            with warm_lock:
+                warm.update(state="failed", error=type(e).__name__)
+            print(f"[warmup] {s.id[:6]} failed: {type(e).__name__}", flush=True)
+        finally:
+            s.cursor.update(cursor)
+            s.render_lock.release()
+            for p in s.root.glob("*"):
+                if p.name.startswith("warmup") or key in p.name:
+                    p.unlink(missing_ok=True)
+
+    def start_warmup(s: Session) -> None:
+        threading.Thread(target=warm_up, args=(s,), daemon=True, name="warmup").start()
 
     def render_sentence(s: Session, tl: str, text: str, name: str | None = None, progress: dict | None = None, tag: str = "",
                         raw_take: Path | None = None) -> Path:
@@ -1019,3 +1099,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
