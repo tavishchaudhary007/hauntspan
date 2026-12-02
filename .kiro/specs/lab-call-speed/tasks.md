@@ -7,8 +7,8 @@ settings to run. The code and PC tests are mine.
 - [x] 1. Baseline: `timing.py` (stage timer, context pool), `flags.py` and the lab's local `/flags` route, substage timers in voice,
       aged voice, LivePortrait, MuseTalk and composite, one `timing` line per request, `benchmark.py` and notebook cell 7d + pytest.
       GPU: run cell 7d once, nothing else changed, send the table. The detection share decides task 4.
-- [ ] 2. Warm-up line: one dummy line per process after the first session is ready; log its seconds. Flag: none (always on)
-- [ ] 3. LivePortrait source-feature reuse (`source_cache`), plus the per-bucket source face crop and bbox cache; pixel check
+- [x] 2. Warm-up line: one dummy line per process after the first session is ready; log its seconds. Flag: none (always on)
+- [x] 3. LivePortrait source-feature reuse (`source_cache`), plus the per-bucket source face crop and bbox cache; pixel check
 - [ ] 4. Detection and parsing speedup (`fast_prep`): batched parsing and VAE encode; if face detection is over 25 % of the line, a CPU
       thread pool first and a batched GPU detector only if that is not enough; box difference on one line
 - [ ] 5. Bigger batches: probed at warm-up, logged with the GPU name
