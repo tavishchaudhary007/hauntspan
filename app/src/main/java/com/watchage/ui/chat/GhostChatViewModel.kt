@@ -106,6 +106,18 @@ class GhostChatViewModel @Inject constructor(
         viewModelScope.launch { load() }
     }
 
+    private var loadedOnce = false
+
+    /** Called when the chat opens: picks up changes made in About (remember toggle, burned records). */
+    fun reload() {
+        if (!loadedOnce) { loadedOnce = true; return }       // init already loaded
+        if (_uiState.value.isTyping) return
+        viewModelScope.launch {
+            scores = emptyMap(); followUpDone = false; forceNewVisit = false
+            load()
+        }
+    }
+
     private suspend fun load() = withContext(Dispatchers.IO) {
         val prefs = context.dataStore.data.first()
         val remembers = prefs[DOCTOR_REMEMBERS_KEY] ?: true

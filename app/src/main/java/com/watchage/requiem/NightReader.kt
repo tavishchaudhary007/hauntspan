@@ -91,6 +91,21 @@ class NightReader @Inject constructor(
         return merge(a + b).maxByOrNull { it.endMs }
     }
 
+    /**
+     * The latest recorded sleeps, newest first, however old (spec requiem-player-fixes RP-1): the last 2 days first,
+     * then 2 weeks, then 90 days, stopping at the first window that has any main sleep.
+     */
+    suspend fun latestNights(now: Instant = Instant.now()): List<NightRecord> {
+        for (days in longArrayOf(2, 14, 90)) {
+            val from = now.minus(Duration.ofDays(days))
+            val a = if (samsungGranted()) runCatching { samsungNights(from, now) }.getOrDefault(emptyList()) else emptyList()
+            val b = if (connectGranted()) runCatching { connectNights(from, now) }.getOrDefault(emptyList()) else emptyList()
+            val all = merge(a + b)
+            if (all.isNotEmpty()) return all.sortedByDescending { it.endMs }
+        }
+        return emptyList()
+    }
+
     /** The main sleeps of the last [days] nights from both sources, one per night. */
     suspend fun recentNights(days: Int = NightConstants.SCAN_NIGHTS, now: Instant = Instant.now()): List<NightRecord> {
         val from = now.minus(Duration.ofDays(days.toLong()))

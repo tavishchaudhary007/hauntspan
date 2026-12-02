@@ -58,7 +58,7 @@ import com.watchage.requiem.NightReader
 import com.watchage.requiem.RequiemConstants
 import com.watchage.requiem.RequiemShape
 import com.watchage.requiem.RequiemText
-import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.HauntedCard
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
 import kotlinx.coroutines.delay
@@ -131,7 +131,7 @@ fun RequiemContent(
     onShare: () -> Unit,
     onGrant: () -> Unit
 ) {
-    GlassCard(Modifier.fillMaxWidth()) {
+    HauntedCard(Modifier.fillMaxWidth()) {
         Text("Heartbeat Requiem", style = PremiumType.CardTitle)
         Text(RequiemText.SUBTITLE, style = PremiumType.Caption)
         Spacer(Modifier.height(10.dp))

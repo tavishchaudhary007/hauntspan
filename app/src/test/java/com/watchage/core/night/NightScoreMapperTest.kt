@@ -43,6 +43,12 @@ class NightScoreMapperTest {
         assertEquals(0.6, u.last().prompts.first { it.text == "dreamy, floating, wide reverb" }.weight, 1e-9)
     }
 
+    @Test fun heartbeatLayerInEverySegment() {
+        val u = NightScoreMapper.map(night(), Genre.PIANO, true, 58.0)
+        assertTrue(u.isNotEmpty())
+        u.forEach { s -> assertTrue(s.prompts.any { it.text.contains("heartbeat") && it.weight in 0.35..0.6 }) }
+    }
+
     @Test fun inferredStagesFromHr() {
         assertEquals(SleepStageKind.DEEP, NightScoreMapper.inferStage(52.0, 58.0))
         assertEquals(SleepStageKind.LIGHT, NightScoreMapper.inferStage(58.0, 58.0))
@@ -70,7 +76,7 @@ class NightScoreMapperTest {
     @Test fun cacheKeyAndGenres() {
         assertEquals("requiem_5_lofi_h1", RequiemCacheKey.of(5, Genre.LOFI, true))
         assertTrue(RequiemCacheKey.of(5, Genre.LOFI, true) != RequiemCacheKey.of(5, Genre.LOFI, false))
-        assertEquals(setOf(Genre.LOFI, Genre.JAZZ, Genre.PIANO, Genre.RAAG), Genre.entries.filter { it.calm }.toSet())
+        assertEquals(6, Genre.entries.size)
         assertEquals(Genre.LOFI, Genre.of("nope"))
     }
 

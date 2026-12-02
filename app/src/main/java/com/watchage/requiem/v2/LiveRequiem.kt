@@ -33,10 +33,12 @@ class LiveRequiem(
     private val updates: List<ScoreUpdate>,
     private val outFile: File,
     private val guard: SessionGuard,
+    /** The heart pulse mixed into every chunk before the speaker and the recorder (RQ-2.1). */
+    private val pulse: PulseMixer,
     private val onPhase: (LivePhase) -> Unit
 ) {
     private companion object { const val BYTES_PER_SEC = AacRecorder.RATE * AacRecorder.CHANNELS * 2 }
-    private val total = BYTES_PER_SEC.toLong() * RequiemV2.PIECE_SECONDS
+    private val total = BYTES_PER_SEC.toLong() * com.watchage.core.night.HeartMusic.PIECE_SECONDS
 
     private val client = LyriaClient(http, url, token)
     private val gate = ConnectGate()
@@ -52,6 +54,12 @@ class LiveRequiem(
 
     /** Seconds of the piece that reached the speaker so far. */
     fun elapsedSec(): Double = bytes.toDouble() / BYTES_PER_SEC
+
+    /** Seconds actually heard (the AudioTrack play head), for visuals that must match the beat (RQ-2.7). */
+    fun heardSec(): Double {
+        val t = track ?: return if (done) com.watchage.core.night.HeartMusic.PIECE_SECONDS.toDouble() else 0.0
+        return runCatching { (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL).toDouble() / AacRecorder.RATE }.getOrDefault(elapsedSec())
+    }
 
     fun start(): Boolean {
         if (!guard.tryStart()) return false
@@ -86,7 +94,7 @@ class LiveRequiem(
                     track = AudioTrack.Builder()
                         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                         .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(AacRecorder.RATE).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                        .setBufferSizeInBytes(BYTES_PER_SEC)
+                        .setBufferSizeInBytes(BYTES_PER_SEC * 2)      // about a 2 s ring buffer (RQ-3.2)
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build().also { it.play() }
                     onPhase(LivePhase.LIVE)
@@ -94,6 +102,7 @@ class LiveRequiem(
                 }
                 val n = minOf(pcm.size.toLong(), total - bytes).toInt()
                 if (n > 0) {
+                    pulse.mix(pcm, n - n % 4)       // on the audio executor, never Main
                     track?.write(pcm, 0, n)
                     recorder?.write(if (n == pcm.size) pcm else pcm.copyOf(n))
                     bytes += n

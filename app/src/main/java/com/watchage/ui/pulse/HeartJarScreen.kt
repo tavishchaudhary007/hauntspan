@@ -239,10 +239,7 @@ fun HeartJarContent(
 
         if (ui.warm) StatusLine(WARM, Premium.Bad, spoken = WARM)
 
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Haptic tick on each beat", style = PremiumType.Body)
-            Switch(checked = hapticsOn, onCheckedChange = onHaptics, colors = SwitchDefaults.colors(checkedTrackColor = Premium.Lamp))
-        }
+        // The haptic tick switch now lives in About (user request); it uses the same setting.
         latest?.let { r ->
             val whenText = SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date(r.timeMs))
             Text("Last reading: ${r.bpm} bpm, ${r.confidence.label}, $whenText (estimated from camera)", style = PremiumType.Small, modifier = Modifier.fillMaxWidth())
@@ -296,14 +293,13 @@ private fun ResultCard(
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Button(onClick = onAgain, colors = ButtonDefaults.buttonColors(containerColor = Premium.Lamp, contentColor = Premium.Void)) { Text("Measure again") }
-        OutlinedButton(onClick = onDone) { Text("Done", color = Premium.TextPrimary) }
     }
     if (saved != null) {
         // HJ-5.3: only with this confirmation can the reading stand in for a missing watch resting rate.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) {
                 Text("I sat still for 5 minutes", style = PremiumType.Body.copy(color = Premium.TextPrimary))
-                Text("Then, if your watch has no resting heart rate for 7 days, this is used instead, marked \"estimated from camera\".", style = PremiumType.Small)
+                Text("If your watch has no resting heart rate for 7 days, this is used instead, marked \"estimated from camera\".", style = PremiumType.Small)
             }
             Switch(checked = restingConfirmed, onCheckedChange = { onConfirmResting(saved, it) }, colors = SwitchDefaults.colors(checkedTrackColor = Premium.Lamp))
         }

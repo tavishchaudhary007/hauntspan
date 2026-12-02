@@ -1,4 +1,4 @@
-﻿package com.watchage.ui.futureself
+package com.watchage.ui.futureself
 
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,6 +18,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.alpha
 import com.watchage.futureself.AgingConstants
+import com.watchage.futureself.BoxBlur
+import com.watchage.futureself.CameraLook
+import com.watchage.futureself.ColorTransfer
+import com.watchage.futureself.Handheld
+import com.watchage.futureself.Lab
+import com.watchage.futureself.LabStats
+import com.watchage.futureself.LightWrap
 import com.watchage.futureself.gl.PackedVideoRenderer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -35,6 +42,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -59,7 +68,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
+import com.watchage.futureself.EdgeCleanup
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -87,6 +101,7 @@ import com.watchage.ui.theme.LabNotes
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.sin
 
@@ -278,12 +293,28 @@ private fun Done(ui: LabUi, onBack: () -> Unit) =
 
 // ---------------------------------------------------------------- the realistic call (FSV2-2, FSV2-3, FSV2-6)
 
+/** Previews: the fitted picture's rect, so the three screen ratios show where the person lands (RC-5). */
+@Composable
+private fun PersonPlaceholder(rect: FloatArray) {
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    with(d) {
+        FacePlaceholder(Modifier.offset { androidx.compose.ui.unit.IntOffset(rect[0].toInt(), rect[1].toInt()) }
+            .size(rect[2].toDp(), rect[3].toDp()), "lab video")
+    }
+}
+
 /** One packed-alpha video layer: the person only, unpacked in a shader over the app's backdrop. */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun PackedVideo(player: LabPlayer, modifier: Modifier) {
-    if (LocalInspectionMode.current) { FacePlaceholder(modifier, "lab video"); return }
+private fun PackedVideo(player: LabPlayer, rect: FloatArray, scale: Float, look: RealLook?, modifier: Modifier) {
+    if (LocalInspectionMode.current) { PersonPlaceholder(rect); return }
     val renderer = remember(player) { PackedVideoRenderer { surface -> runCatching { player.player.setVideoSurface(surface) } } }
+    renderer.rect = rect
+    // RR-3: the Lab colour transfer and the blurred backdrop for the light wrap (both null until the stats are ready).
+    renderer.grade = look?.grade
+    renderer.blur = look?.blur
+    // Bilinear always; a light sharpen only when the picture is drawn above 1.0x (RC-2 user update).
+    renderer.sharpen = if (scale > 1.01f) com.watchage.futureself.CallFraming.UPSCALE_SHARPEN else 0f
     DisposableEffect(player) { onDispose { runCatching { player.player.clearVideoSurface() }; renderer.release() } }
     GlLayer(renderer, modifier)
 }
@@ -304,44 +335,237 @@ fun LabCallContent(
     actions: CallActions,
     still: Boolean,
     inPip: Boolean = false,
-    person: com.watchage.futureself.Box? = null
+    person: com.watchage.futureself.Box? = null,
+    captionTrack: com.watchage.futureself.CaptionTrack? = null,
+    captionClock: () -> Long = { 0L },
+    realAge: Double? = null,
+    equivalentAge: Double? = null,
+    volumeZero: () -> Boolean = { false },
+    sourceHeight: Float = 1280f,
+    personStats: com.watchage.futureself.LabStats? = RealCallStats.person,
+    onTestLab: suspend () -> List<String> = { emptyList() },
+    onCloseDebug: () -> Unit = {}
 ) {
     val since = rememberSwitchClock(fui.switchedAt, still)
+    // RR-3.5, 3.6: handheld drift and grain frames; static under reduced motion or battery saver.
+    val saver = rememberPowerSave()
+    val clock = rememberLookClock(still || saver)
+    val inspection = LocalInspectionMode.current
+    val soft = remember { if (android.os.Build.VERSION.SDK_INT >= 31 && !inspection) androidx.compose.ui.graphics.BlurEffect(CameraLook.SOFT_PX, CameraLook.SOFT_PX, androidx.compose.ui.graphics.TileMode.Clamp) else null }
+    var look by remember { mutableStateOf<RealLook?>(null) }
     val aOn by animateFloatAsState(if (ui.timeline == Timeline.AS_IS) 1f else 0f, tween(if (still) 0 else AgingConstants.CROSSFADE_MS.toInt()), label = "a")
+    // RC-1.6: check the media volume once a second while the call is on screen.
+    var quiet by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { while (true) { quiet = volumeZero(); kotlinx.coroutines.delay(1000) } }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Night)) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }; val hPx = with(density) { maxHeight.toPx() }
-        // The picture covers the screen (9:16), so map its matte box through the same cover scale.
-        val screenPerson = person?.let { p ->
-            val pic = PackedVideoRenderer.PICTURE_ASPECT
-            val view = wPx / hPx
-            val pw = if (view > pic) wPx else hPx * pic
-            val ph = if (view > pic) wPx / pic else hPx
-            val ox = (wPx - pw) / 2; val oy = (hPx - ph) / 2
-            com.watchage.futureself.Box(ox + p.left * pw, oy + p.top * ph, ox + p.right * pw, oy + p.bottom * ph)
+        // RC-2: the person fitted above the controls' reserved height (a fixed 168 dp over the navigation bar, so the
+        // layout never waits for a measurement), never cropped, never above 1.0x.
+        val nav = androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(density).toFloat()
+        val controlsTop = hPx - nav - with(density) { CONTROLS_DP.dp.toPx() }
+        val fit = remember(person, wPx, hPx, controlsTop, sourceHeight) { com.watchage.futureself.CallFraming.labPerson(wPx, hPx, controlsTop, person, sourceH = sourceHeight) }
+        val screenPerson = person?.let { fit.box(it) }
+        // RC-3: one backdrop transform for the porch and the pumpkin; the crop shifts, or the pumpkin moves to the
+        // corner, when the person would cover it. Layers: backdrop, pumpkin, person, captions, controls.
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val seat = remember { loadSeat(context) }
+        val scene = remember(screenPerson, wPx, hPx, seat) {
+            with(density) { com.watchage.futureself.CallFraming.labScene(wPx, hPx, seat, screenPerson, 16.dp.toPx(), 64.dp.toPx()) }
         }
-        CallBackdrop(decliningBlend(fui.looks, fui.timeline, fui.previous, since), still)
-        CallPumpkin(fui.looks, fui.timeline, fui.previous, fui.switchedAt, still, screenPerson)
-        if (ui.candlelight || (playerA == null && playerB == null)) candlelightFace()
-        else {
-            playerA?.let { PackedVideo(it, Modifier.fillMaxSize().alpha(aOn)) }
-            playerB?.let { PackedVideo(it, Modifier.fillMaxSize().alpha(1f - aOn)) }
+        // RR-3.1, 3.2: once per call (and when the scene moves), off the main thread: the backdrop stats around the person,
+        // the colour-transfer coefficients and the blurred backdrop.
+        if (!LocalInspectionMode.current) {
+            LaunchedEffect(personStats, scene, screenPerson, wPx, hPx, seat) {
+                look = if (personStats == null || screenPerson == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    runCatching { computeLook(context, personStats, scene, seat, screenPerson, wPx, hPx) }.getOrNull()
+                }
+            }
         }
-        CandleVignette(still)
+        val rect = floatArrayOf(fit.left, fit.top, fit.picW * fit.scale, fit.picH * fit.scale)
+        val driftScale = if (still || saver) 1f else Handheld.coverScale(wPx)
+        // RR-3.5: ONE layer moves the backdrop and the person together (never separately); RR-3.4: a 0.5 px softness on it (API 31+).
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            translationX = clock.tx; translationY = clock.ty; scaleX = driftScale; scaleY = driftScale
+            renderEffect = soft
+        }) {
+            PaintedBackdrop(fui.looks, ui.timeline, still, scene = scene)
+            Box(Modifier.fillMaxSize()) {
+                if (ui.candlelight || (playerA == null && playerB == null)) {
+                    if (LocalInspectionMode.current && !ui.candlelight) PersonPlaceholder(rect) else candlelightFace()
+                } else {
+                    playerA?.let { PackedVideo(it, rect, fit.scale, look, Modifier.fillMaxSize().alpha(aOn)) }
+                    playerB?.let { PackedVideo(it, rect, fit.scale, look, Modifier.fillMaxSize().alpha(1f - aOn)) }
+                }
+            }
+        }
+        CameraUnity(clock)
         if (inPip) return@BoxWithConstraints
         val look = fui.looks[ui.timeline]
         CallOverlay(
-            name = "You \u00B7 ${look?.age?.let { Math.round(it) } ?: 70}", look = look, looks = fui.looks, timeline = ui.timeline, available = ui.available,
+            name = look?.let { "Age ${Math.round(it.age)} (looks ${it.looksInt})" } ?: "Age 70", look = look, looks = fui.looks, timeline = ui.timeline, available = ui.available,
             timerLabel = when (ui.callState) {
                 com.watchage.futureself.LiveState.CONNECTING -> "Dialling the future\u2026"
                 com.watchage.futureself.LiveState.ENDED -> "Call ended"
                 else -> callClock(ui.elapsedMs)
             },
             captions = ui.captions, captionsOn = ui.captionsOn, notice = ui.notice, noticeRetry = null, smallNote = null,
-            disclaimer = LabConstants.LIKENESS, barUi = fui, cameraOn = ui.cameraOn, selfView = selfView, actions = actions
+            disclaimer = LabConstants.LIKENESS, barUi = fui, cameraOn = ui.cameraOn, selfView = selfView, actions = actions,
+            captionTrack = captionTrack, captionClock = captionClock, captionsStill = still,
+            switchLabels = com.watchage.futureself.SwitchLabels.of(equivalentAge, realAge),
+            hint = if (quiet) "Turn up volume" else null
         )
+        if (ui.debugOpen) LabDebugPanel(onTestLab, onCloseDebug)
     }
 }
+
+/**
+ * Debug builds only (spec lab-call-stuck-filler LS-6): the last 20 LabCall lines and a "Test lab" button that checks
+ * /health and one short /speak ("Hello."), stage by stage. Tokens are masked in every line.
+ */
+@Composable
+private fun LabDebugPanel(onTestLab: suspend () -> List<String>, onClose: () -> Unit) {
+    var lines by remember { mutableStateOf(com.watchage.futureself.lab.LabLog.lines()) }
+    var report by remember { mutableStateOf<List<String>>(emptyList()) }
+    var testing by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    LaunchedEffect(Unit) { while (true) { lines = com.watchage.futureself.lab.LabLog.lines(); delay(1000) } }
+    Box(Modifier.fillMaxSize().background(Color(0xE6000000)).statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Lab debug", color = Color.White, fontSize = 18.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = {
+                    if (!testing) { testing = true; report = listOf("testing\u2026"); scope.launch { report = runCatching { onTestLab() }.getOrElse { listOf("test failed: ${it.javaClass.simpleName}") }; testing = false } }
+                }, enabled = !testing, modifier = Modifier.heightIn(min = 48.dp)) { Text("Test lab") }
+                OutlinedButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close", color = Color.White) }
+            }
+            report.forEach { Text(it, color = Premium.Lamp, fontSize = 13.sp) }
+            Text("Last ${com.watchage.futureself.lab.LabLog.KEEP} LabCall lines", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            lines.forEach { Text(it, color = Color.White, fontSize = 11.sp) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- light and colour match (spec real-call-realism RR-3)
+
+/** What the shader needs, computed once: Lab gain and offset (null: identity) and the blurred backdrop (null: no wrap). */
+private class RealLook(val grade: FloatArray?, val blur: android.graphics.Bitmap?)
+
+/** Lab stats of the pixels of [bmp] in the pixel rect [l], [t], [r], [b], sampling about 160 columns. */
+private fun bitmapStats(bmp: android.graphics.Bitmap, l: Int, t: Int, r: Int, b: Int): LabStats? {
+    val acc = LabStats.Accumulator()
+    val step = maxOf(1, (r - l) / 160)
+    var y = t
+    while (y < b) {
+        var x = l
+        while (x < r) {
+            val p = bmp.getPixel(x, y)
+            acc.add((p shr 16 and 255) / 255f, (p shr 8 and 255) / 255f, (p and 255) / 255f)
+            x += step
+        }
+        y += step
+    }
+    return acc.stats()
+}
+
+/**
+ * RR-3.1, 3.2 (background thread): the backdrop's Lab stats in a region 20% larger than the person's screen box (through the
+ * scene's backdrop transform), the transfer coefficients at 50%, and the backdrop drawn at 1/4 size with the same transform,
+ * box-blurred to 2% of the view width.
+ */
+private fun computeLook(
+    context: android.content.Context, person: LabStats, scene: com.watchage.futureself.CallFraming.LabScene,
+    seat: com.watchage.futureself.CallFraming.Seat, screenPerson: com.watchage.futureself.Box, vw: Float, vh: Float
+): RealLook {
+    val opts = android.graphics.BitmapFactory.Options().apply { inScaled = false }
+    val src = android.graphics.BitmapFactory.decodeResource(context.resources, com.watchage.R.drawable.future_call_backdrop, opts) ?: return RealLook(null, null)
+    try {
+        val b = scene.backdrop
+        val k = b.scale * seat.imageW / src.width                    // screen px per bitmap px
+        val mw = screenPerson.width * 0.1f; val mh = screenPerson.height * 0.1f
+        val l = (((screenPerson.left - mw).coerceAtLeast(0f) - b.left) / k).toInt().coerceIn(0, src.width - 2)
+        val t = (((screenPerson.top - mh).coerceAtLeast(0f) - b.top) / k).toInt().coerceIn(0, src.height - 2)
+        val r = (((screenPerson.right + mw).coerceAtMost(vw) - b.left) / k).toInt().coerceIn(l + 1, src.width)
+        val bt = (((screenPerson.bottom + mh).coerceAtMost(vh) - b.top) / k).toInt().coerceIn(t + 1, src.height)
+        val dst = bitmapStats(src, l, t, r, bt)
+        val grade = dst?.let { ColorTransfer.coefficients(person, it).toArray() }
+        val sw = (vw / 4f).toInt().coerceAtLeast(8); val sh = (vh / 4f).toInt().coerceAtLeast(8)
+        val small = android.graphics.Bitmap.createBitmap(sw, sh, android.graphics.Bitmap.Config.ARGB_8888)
+        val m = android.graphics.Matrix().apply { setScale(k / 4f, k / 4f); postTranslate(b.left / 4f, b.top / 4f) }
+        android.graphics.Canvas(small).apply { drawColor(android.graphics.Color.BLACK); drawBitmap(src, m, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)) }
+        val px = IntArray(sw * sh); small.getPixels(px, 0, sw, 0, 0, sw, sh)
+        BoxBlur.blur(px, sw, sh, maxOf(1, Math.round(LightWrap.BLUR_WIDTH * sw)))
+        small.setPixels(px, 0, sw, 0, 0, sw, sh)
+        return RealLook(grade, small)
+    } finally { src.recycle() }
+}
+
+/** Handheld drift and the grain frame, driven by one frame loop (RR-3.5). Static when [still]. */
+private class LookClock {
+    var tick by androidx.compose.runtime.mutableLongStateOf(0L)
+    var tx by mutableFloatStateOf(0f)
+    var ty by mutableFloatStateOf(0f)
+}
+
+@Composable
+private fun rememberLookClock(still: Boolean): LookClock {
+    val clock = remember { LookClock() }
+    val seed = remember { (System.nanoTime() and 0xFFFF).toInt() }
+    LaunchedEffect(still) {
+        clock.tx = 0f; clock.ty = 0f
+        if (still) return@LaunchedEffect
+        val t0 = withFrameNanos { it }
+        while (true) withFrameNanos { n ->
+            val t = (n - t0) / 1e9f
+            clock.tx = Handheld.x(t, seed); clock.ty = Handheld.y(t, seed); clock.tick = clock.tick + 1
+        }
+    }
+    return clock
+}
+
+/** True while battery saver is on (RR-3.6). */
+@Composable
+private fun rememberPowerSave(): Boolean {
+    val c = LocalContext.current
+    val pm = remember { c.getSystemService(android.os.PowerManager::class.java) }
+    var on by remember { mutableStateOf(pm?.isPowerSaveMode == true) }
+    DisposableEffect(c) {
+        val rc = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) { on = pm?.isPowerSaveMode == true }
+        }
+        ContextCompat.registerReceiver(c, rc, android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { runCatching { c.unregisterReceiver(rc) } }
+    }
+    return on
+}
+
+/**
+ * RR-3.4: fine film grain from one precomputed noise tile (shifted each frame, no allocation) and a faint vignette,
+ * over backdrop and person and under the call overlay. Draw only: it takes no touches.
+ */
+@Composable
+private fun CameraUnity(clock: LookClock) {
+    val grain = remember {
+        val n = CameraLook.GRAIN_SIZE
+        val bmp = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.setPixels(CameraLook.grain(), 0, n, 0, 0, n, n)
+        androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(bmp.asImageBitmap(), androidx.compose.ui.graphics.TileMode.Repeated, androidx.compose.ui.graphics.TileMode.Repeated))
+    }
+    Box(Modifier.fillMaxSize().drawWithCache {
+        val vignette = Brush.radialGradient(
+            0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = CameraLook.VIGNETTE_ALPHA),
+            center = Offset(size.width / 2f, size.height / 2f), radius = kotlin.math.hypot(size.width, size.height) / 2f
+        )
+        onDrawBehind {
+            drawRect(vignette)
+            val dx = CameraLook.grainX(clock.tick).toFloat(); val dy = CameraLook.grainY(clock.tick).toFloat()
+            translate(dx, dy) { drawRect(grain, topLeft = Offset(-dx, -dy), size = size, alpha = CameraLook.GRAIN_ALPHA) }
+        }
+    })
+}
+
+/** The call controls' reserved height above the navigation bar (bar, switch pill and padding), RC-2.3. */
+private const val CONTROLS_DP = 168
 
 // ---------------------------------------------------------------- previews (FR-D, FSV2-10)
 
@@ -370,3 +594,88 @@ private val previewLooks = mapOf(
     LabUi(calling = true, callState = com.watchage.futureself.LiveState.LIVE, available = listOf(Timeline.FIXED), timeline = Timeline.FIXED),
     FutureUi(looks = previewLooks, timeline = Timeline.FIXED), null, null, { FacePlaceholder(Modifier.fillMaxSize(), "lab video") }, { FacePlaceholder(Modifier.fillMaxSize(), "you") }, CallActions(), still = true
 )
+
+// Spec real-call-fixes RC-5: the fitted person, the pumpkin and the labels at 9:16, 9:19.5 and 9:21. The box is a
+// head-to-waist matte (cut at the picture's bottom), the usual lab output.
+private val previewBox = com.watchage.futureself.Box(0.12f, 0.28f, 0.88f, 1f)
+
+@Composable private fun RatioPreview() = LabCallContent(
+    LabUi(calling = true, callState = com.watchage.futureself.LiveState.LIVE, elapsedMs = 61_000),
+    FutureUi(looks = previewLooks), null, null, { FacePlaceholder(Modifier.fillMaxSize(), "lab video") }, { FacePlaceholder(Modifier.fillMaxSize(), "you") },
+    CallActions(), still = true, person = previewBox, realAge = 34.0, equivalentAge = 38.0
+)
+
+@Preview(name = "Lab call 9:16", widthDp = 360, heightDp = 640)
+@Composable private fun PreviewRatio916() = RatioPreview()
+
+@Preview(name = "Lab call 9:19.5", widthDp = 360, heightDp = 780)
+@Composable private fun PreviewRatio9195() = RatioPreview()
+
+@Preview(name = "Lab call 9:21", widthDp = 360, heightDp = 840)
+@Composable private fun PreviewRatio921() = RatioPreview()
+
+@Preview(name = "Lab: call, reduced motion (no grain animation, no drift)", widthDp = 380, heightDp = 800)
+@Composable private fun PreviewLabCallStill() = LabCallContent(
+    LabUi(calling = true, callState = com.watchage.futureself.LiveState.LIVE, elapsedMs = 12_000),
+    FutureUi(looks = previewLooks), null, null, { FacePlaceholder(Modifier.fillMaxSize(), "lab video") }, { FacePlaceholder(Modifier.fillMaxSize(), "you") }, CallActions(), still = true
+)
+
+/** CPU copy of the shader's colour transfer, for the previews only. */
+private fun previewTransfer(src: android.graphics.Bitmap, k: ColorTransfer.Coefficients): android.graphics.Bitmap {
+    val out = src.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+    val lab = FloatArray(3); val t = FloatArray(3); val rgb = FloatArray(3)
+    for (y in 0 until out.height) for (x in 0 until out.width) {
+        val p = out.getPixel(x, y)
+        Lab.fromSrgb((p shr 16 and 255) / 255f, (p shr 8 and 255) / 255f, (p and 255) / 255f, lab)
+        k.apply(lab, t); Lab.toSrgb(t[0], t[1], t[2], rgb)
+        out.setPixel(x, y, (p and 0xFF000000.toInt()) or ((rgb[0] * 255f + 0.5f).toInt() shl 16) or ((rgb[1] * 255f + 0.5f).toInt() shl 8) or (rgb[2] * 255f + 0.5f).toInt())
+    }
+    return out
+}
+
+/** A soft-edged oval of bright, cool skin, the stand-in person. [wrap] bleeds [bg] into its edge by the light-wrap weight. */
+private fun previewOval(wrap: Boolean, bg: Triple<Float, Float, Float>): android.graphics.Bitmap {
+    val w = 120; val h = 160
+    val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    for (y in 0 until h) for (x in 0 until w) {
+        val dx = (x - w / 2f) / (w / 2f); val dy = (y - h / 2f) / (h / 2f)
+        val r = kotlin.math.sqrt(dx * dx + dy * dy)
+        val a = (1f - (r - 0.8f) / 0.2f).coerceIn(0f, 1f)
+        var cr = 0.93f; var cg = 0.82f; var cb = 0.78f
+        if (wrap) { val lw = LightWrap.weight(a); cr += (bg.first - cr) * lw; cg += (bg.second - cg) * lw; cb += (bg.third - cb) * lw }
+        bmp.setPixel(x, y, ((a * 255f).toInt() shl 24) or ((cr * 255f).toInt() shl 16) or ((cg * 255f).toInt() shl 8) or (cb * 255f).toInt())
+    }
+    return bmp
+}
+
+@Preview(name = "Lab: colour match before / after", widthDp = 380, heightDp = 300)
+@Composable private fun PreviewColourMatch() {
+    val ctx = LocalContext.current
+    val backdrop = remember { android.graphics.BitmapFactory.decodeResource(ctx.resources, com.watchage.R.drawable.future_call_backdrop, android.graphics.BitmapFactory.Options().apply { inScaled = false }) }
+    val before = remember { previewOval(false, Triple(0f, 0f, 0f)) }
+    val after = remember(backdrop) {
+        val person = LabStats.of(FloatArray(3 * 64) { if (it % 3 == 0) 0.93f else if (it % 3 == 1) 0.82f else 0.78f })
+        val dst = bitmapStats(backdrop, 0, 0, backdrop.width, backdrop.height)
+        if (person != null && dst != null) previewTransfer(before, ColorTransfer.coefficients(person, dst)) else before
+    }
+    Box(Modifier.fillMaxSize()) {
+        androidx.compose.foundation.Image(backdrop.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+        Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) { androidx.compose.foundation.Image(before.asImageBitmap(), "before"); Text("before", color = Color.White) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) { androidx.compose.foundation.Image(after.asImageBitmap(), "after"); Text("after (50%)", color = Color.White) }
+        }
+    }
+}
+
+@Preview(name = "Lab: light wrap on", widthDp = 380, heightDp = 300)
+@Composable private fun PreviewLightWrap() {
+    val bg = Triple(0.9f, 0.45f, 0.1f)
+    val off = remember { previewOval(false, bg) }
+    val on = remember { previewOval(true, bg) }
+    Box(Modifier.fillMaxSize().background(Color(0xFFE6730F))) {
+        Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) { androidx.compose.foundation.Image(off.asImageBitmap(), "wrap off"); Text("off", color = Color.White) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) { androidx.compose.foundation.Image(on.asImageBitmap(), "wrap on"); Text("on (0.35 at the edge)", color = Color.White) }
+        }
+    }
+}

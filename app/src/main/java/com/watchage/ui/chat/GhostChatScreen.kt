@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -116,34 +118,13 @@ fun GhostChatScreen(
     var confirmBurn by remember { mutableStateOf(false) }
     val still = rememberChatStill()
     sheetFor?.let { m -> ProvenanceSheet(m.traces, onDismiss = { sheetFor = null }) }
-    if (confirmBurn) {
-        AlertDialog(
-            onDismissRequest = { confirmBurn = false },
-            title = { Text("Burn the records?") },
-            text = { Text("This deletes every consultation, note and piece of advice on this phone. It cannot be undone.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmBurn = false
-                    if (still) viewModel.burn() else viewModel.burnAnimationStart()
-                }) { Text("Burn them") }
-            },
-            dismissButton = { TextButton(onClick = { confirmBurn = false }) { Text("Keep them") } }
-        )
-    }
-    if (state.burning) BurnOverlay(onDone = { viewModel.burn() })
+    // Settings may have changed in About (remember toggle, burned records): reload on open.
+    LaunchedEffect(Unit) { viewModel.reload() }
 
+    // The list is bottom-anchored (reverseLayout): item 0 is the newest, so when the keyboard opens or closes the
+    // messages that were just above the text box stay just above it, moving with the keyboard, no jump (user request).
     LaunchedEffect(state.messages.size, state.isTyping, state.pendingVisitStart) {
-        val extra = (if (state.isTyping) 1 else 0) + (if (state.pendingVisitStart != null) 1 else 0)
-        val last = state.messages.size + extra   // +1 for the greeting at the top
-        if (last >= 0) listState.animateScrollToItem(last)
-    }
-
-    // Keyboard up or down: keep the newest message in view (user request).
-    val imeUp = WindowInsets.isImeVisible
-    LaunchedEffect(imeUp) {
-        kotlinx.coroutines.delay(120) // let the list resize first
-        val last = state.messages.size + (if (state.isTyping) 1 else 0)
-        listState.scrollToItem(last, scrollOffset = Int.MAX_VALUE)
+        listState.animateScrollToItem(0)
     }
 
     fun send(text: String) {
@@ -157,55 +138,54 @@ fun GhostChatScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         // The top bar stays put; only the chat below moves up with the keyboard.
+        // "New consultation" is gone, and "Doctor remembers me" and "Burn the records" live in About (user request).
         TopBar(onBack, onCallFuture)
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.clip(RoundedCornerShape(16.dp)).border(1.dp, Ring, RoundedCornerShape(16.dp))
-                    .clickable(enabled = !state.isTyping) { viewModel.newConsultation() }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Default.Add, null, tint = Premium.TextPrimary, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("New consultation", color = Premium.TextPrimary, fontSize = 12.sp, fontFamily = LabNotes)
-            }
-            Spacer(Modifier.weight(1f))
-            Box {
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape).clickable { menuOpen = true }.semantics { contentDescription = "Menu" },
-                    contentAlignment = Alignment.Center
-                ) { Icon(Icons.Default.MoreVert, null, tint = Premium.TextPrimary, modifier = Modifier.size(20.dp)) }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(if (state.remembers) "Doctor remembers me: on" else "Doctor remembers me: off") },
-                        onClick = { viewModel.setRemembers(!state.remembers); menuOpen = false }
-                    )
-                    DropdownMenuItem(text = { Text("Burn the records") }, onClick = { menuOpen = false; confirmBurn = true })
-                }
-            }
-        }
         Text(
-            "Spooky advice from your summary numbers. Not medical advice.",
+            "Spooky insights from your stats. Not medical advice.",
             color = TimeOnDark,
             fontSize = 11.sp,
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 6.dp)
         )
 
+        // One bottom padding that follows the keyboard as it moves and never drops below the system navigation
+        // area (the chat has no floating bar), so the input box lands on its mark in one go.
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val imeDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+        val barDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
         val keyboardUp = WindowInsets.isImeVisible
         Column(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                // Keyboard up: sit just above it. Down: stay above the floating glass bar.
-                .then(if (keyboardUp) Modifier.imePadding() else Modifier.padding(LocalBottomBarPadding.current))
+                .padding(bottom = maxOf(imeDp, barDp))
         ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            reverseLayout = true,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Emitted newest first (reverse layout draws item 0 at the bottom).
+            if (state.isTyping) {
+                item(key = "typing", contentType = "typing") { if (state.toolsRunning) CauldronLine(still) else TypingBubble() }
+            }
+            state.pendingVisitStart?.let { item(key = "pending", contentType = "header") { VisitHeader(it) } }
+            val msgs = state.messages
+            for (i in msgs.indices.reversed()) {
+                val msg = msgs[i]
+                item(key = "m_${msg.timeMs}_${i}_${msg.turn.role}", contentType = if (msg.labCard) "lab" else "bubble") {
+                    if (msg.labCard) {
+                        LabResultCard(msg.turn.text, onOpen = { sheetFor = msg })
+                    } else {
+                        // A reply that used tools gets a small "i" in its top right corner (user request).
+                        Bubble(msg.turn.text, isUser = msg.turn.role == ChatTurn.ROLE_USER, timeMs = msg.timeMs, notice = msg.isNotice,
+                            onInfo = if (msg.traces.isNotEmpty()) ({ sheetFor = msg }) else null)
+                    }
+                }
+                if (i == 0 || msgs[i - 1].visitStart != msg.visitStart) item(key = "h_${msg.visitStart}_$i", contentType = "header") { VisitHeader(msg.visitStart) }
+            }
+            item(key = "top", contentType = "top") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (state.hasOlder) {
                         Text(
                             "Older consultations", color = TimeOnDark, fontSize = 12.sp, fontFamily = LabNotes,
@@ -217,28 +197,17 @@ fun GhostChatScreen(
                     Bubble("What can I do for you, mortal?", isUser = false, timeMs = greetTime)
                 }
             }
-            itemsIndexed(state.messages) { i, msg ->
-                if (i == 0 || state.messages[i - 1].visitStart != msg.visitStart) VisitHeader(msg.visitStart)
-                if (msg.labCard) {
-                    LabResultCard(msg.turn.text, onOpen = { sheetFor = msg })
-                } else {
-                    // A reply that used tools gets a small "i" in its top right corner (user request),
-                    // instead of the "Calculated in the lab" line under it. It opens the same sheet.
-                    Bubble(msg.turn.text, isUser = msg.turn.role == ChatTurn.ROLE_USER, timeMs = msg.timeMs, notice = msg.isNotice,
-                        onInfo = if (msg.traces.isNotEmpty()) ({ sheetFor = msg }) else null)
-                }
-            }
-            state.pendingVisitStart?.let { item { VisitHeader(it) } }
-            if (state.isTyping) {
-                item { if (state.toolsRunning) CauldronLine(still) else TypingBubble() }
-            }
         }
 
         Spacer(Modifier.height(8.dp))
 
-        // Suggested questions, as soft pills in one scrolling row. Hidden while the keyboard is up
-        // (user request), so the chat keeps the room.
-        if (!keyboardUp) Row(
+        // Suggested questions, as soft pills in one scrolling row. They fade and fold away while the keyboard is up
+        // (user request); the bottom-anchored list above moves with them, so nothing jumps.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !keyboardUp,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(expandFrom = Alignment.Top),
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically(shrinkTowards = Alignment.Top)
+        ) { Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -255,7 +224,7 @@ fun GhostChatScreen(
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
-        }
+        } }
 
         InputPill(
             value = input,

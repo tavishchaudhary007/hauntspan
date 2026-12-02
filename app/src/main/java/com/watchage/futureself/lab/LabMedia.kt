@@ -82,7 +82,21 @@ class WavRecorder(private val rate: Int = 24_000) {
  * loop repeats on its own. Clips are local files from [LabClipCache].
  */
 class LabPlayer(context: Context, private val planner: PlaybackPlanner) {
-    val player: ExoPlayer = ExoPlayer.Builder(context).build().apply { volume = 1f }
+    // Spec real-call-fixes RC-1.2: plain media (speaker or headphones), speech content. Focus is held once for the
+    // whole call by LabController: two players asking for it would take it from each other and pause the voice.
+    val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setAudioAttributes(attributes(earpiece = false), false)
+        .build().apply { volume = 1f }
+
+    /**
+     * User update: speaker off sends the voice down the voice-call stream (earpiece, or a headset); speaker on is plain
+     * media. The caller switches the phone's call routing to match.
+     */
+    fun earpiece(on: Boolean) = player.setAudioAttributes(attributes(on), false)
+
+    private fun attributes(earpiece: Boolean) = androidx.media3.common.AudioAttributes.Builder()
+        .setUsage(if (earpiece) androidx.media3.common.C.USAGE_VOICE_COMMUNICATION else androidx.media3.common.C.USAGE_MEDIA)
+        .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_SPEECH).build()
     /** Called on the main thread when an answer clip starts (index) or the turn returns to idle (-1). */
     var onClip: (Clip) -> Unit = {}
 
@@ -118,4 +132,9 @@ class LabPlayer(context: Context, private val planner: PlaybackPlanner) {
     }
 
     fun release() = player.release()
+
+    /** The current clip's file and the position in it (ms), on the main thread: the lab call's caption clock. */
+    fun clipUrl(): String? = player.currentMediaItem?.mediaId
+    fun positionMs(): Long = player.currentPosition
+    fun durationMs(): Long = player.duration.takeIf { it > 0 } ?: -1L
 }

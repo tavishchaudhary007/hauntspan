@@ -36,6 +36,7 @@ object VideoExporter {
         labelFont: Typeface?,
         titleFont: Typeface?,
         pieceSeconds: Int,
+        beats: DoubleArray = DoubleArray(0),
         onProgress: (Float) -> Unit = {}
     ): Boolean {
         var encoder: MediaCodec? = null
@@ -89,16 +90,19 @@ object VideoExporter {
 
             val drawScope = CanvasDrawScope()
             val frames = pieceSeconds * FPS
+            val clock = BeatClock(beats) { 0.0 }
             val t0 = SystemClock.elapsedRealtime()
             for (i in 0 until frames) {
                 val wait = t0 + i * 1000L / FPS - SystemClock.elapsedRealtime()
                 if (wait > 0) Thread.sleep(wait)
                 val canvas = surface.lockHardwareCanvas()
                 try {
+                    val sec = i / FPS.toFloat()
                     val input = SceneInput(
-                        analysis = analysis, progress = i / (frames - 1f), timeSec = i / FPS.toFloat(), reduced = false,
+                        analysis = analysis, progress = i / (frames - 1f), timeSec = sec, reduced = false,
                         labelFont = labelFont, titleFont = titleFont, tag = TAG,
-                        end = if (i >= frames - 3 * FPS) end else null
+                        end = if (i >= frames - 3 * FPS) end else null,
+                        pulse = clock.pulse(sec.toDouble()), spinDeg = (sec * SpinState.SPEED) % 360f
                     )
                     drawScope.draw(Density(1f), LayoutDirection.Ltr, Canvas(canvas), Size(WIDTH.toFloat(), HEIGHT.toFloat())) { drawRequiemScene(input) }
                 } finally { surface.unlockCanvasAndPost(canvas) }

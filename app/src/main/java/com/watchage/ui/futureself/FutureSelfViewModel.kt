@@ -75,7 +75,7 @@ data class FutureUi(
     val callState: LiveState? = null,
     val elapsedMs: Long = 0,
     val captions: List<Caption> = emptyList(),
-    val captionsOn: Boolean = true,
+    val captionsOn: Boolean = false,      // captions start off (user request)
     val muted: Boolean = false,
     /** Loudspeaker (on) or earpiece (off). */
     val speakerOn: Boolean = true,
@@ -90,6 +90,8 @@ data class FutureUi(
     val cached: Boolean = false,
     /** Which call the end card closes, so Close returns to the right place. */
     val endedLab: Boolean = false,
+    /** Spec lab-call-stuck-filler LS-5: "Lab unavailable, using on-device call" after the lab path ended mid-call. */
+    val labNote: String? = null,
     val reminderSet: Boolean = false,
     /** Debug only: play the saved demo call from local files (FSV2-8.4). */
     val demo: Boolean = false
@@ -131,6 +133,20 @@ class FutureSelfViewModel @Inject constructor(
 
     /** The realistic call through the lab (spec future-self-realistic). */
     val lab = LabController(context, viewModelScope, client, { registry }, { result }, { chronological }, { _ui.value.looks }, { renderer })
+        .also { it.onLabUnavailable = { q -> switchToDevice(q) } }
+
+    /** LS-5: the question the user asked when the lab gave up, sent to the on-device call once it is live. */
+    private var pendingQuestion: String? = null
+
+    /** LS-5: end the lab path cleanly and carry on as the on-device call with the same question. Never loops. */
+    private fun switchToDevice(question: String) {
+        if (!labMode || ctl.state != CallState.LIVE) return
+        lab.endCall()
+        labMode = false
+        pendingQuestion = question.takeIf { it.isNotBlank() }
+        set { it.copy(phase = Phase.CALL, labNote = com.watchage.futureself.lab.LabRecovery.LAB_UNAVAILABLE, error = null) }
+        openDevice(force = true)
+    }
     /** True when the lab is configured in this build (Worker URL and token present). */
     val labConfigured: Boolean get() = lab.lab.configured
 
@@ -174,6 +190,8 @@ class FutureSelfViewModel @Inject constructor(
     // ---------------------------------------------------------------- setup and loading
 
     fun openLabSetup() { lab.begin(); set { it.copy(phase = Phase.LAB_SETUP) } }
+    /** RU-3.2: drop the saved consent and take, and record again. */
+    fun recordAgain() { lab.recordAgain(); set { it.copy(phase = Phase.LAB_SETUP) } }
     fun closeLab() { lab.endCall(); set { it.copy(phase = Phase.REVEAL) } }
 
     /** Only from the first composition: rotation and recomposition never restart anything (FSV2-1.2). */
@@ -246,9 +264,10 @@ class FutureSelfViewModel @Inject constructor(
         original = photo
         stillFace = still
         fun copy() = FaceStill(still.photo, still.landmarks, still.hairMask, still.personMask)
-        renderer = AgingRenderer(still, mesh)
-        revealRenderer = AgingRenderer(copy(), mesh)
-        otherRenderer = AgingRenderer(copy(), mesh)
+        val textures = com.watchage.futureself.gl.AgingTextures.load(context.assets)
+        renderer = AgingRenderer(still, mesh, textures)
+        revealRenderer = AgingRenderer(copy(), mesh, textures)
+        otherRenderer = AgingRenderer(copy(), mesh, textures)
         val a = looks.getValue(Timeline.AS_IS); val b = looks[Timeline.FIXED] ?: a
         renderer!!.setLook(a.intensity.toFloat(), instant = true)
         revealRenderer!!.setLook(a.intensity.toFloat(), instant = true)
@@ -293,9 +312,13 @@ class FutureSelfViewModel @Inject constructor(
         viewModelScope.launch {
             val demo = _ui.value.demo && FutureSelfDemo.available(context)
             labMode = demo || (labConfigured && micAllowed && lab.ready())
+            // Spec future-self-reuse-recording RU-2.1: the lab is awake but holds no session for this phone, and the
+            // saved take is valid: generate the call from it (brewing screen) instead of falling back.
+            if (!labMode && labConfigured && micAllowed && !lab.hasSession() && lab.canReuse() &&
+                withContext(Dispatchers.IO) { lab.lab.healthy() }) { openLabSetup(); return@launch }
             val wasSetUp = !labMode && labConfigured && lab.hasSession()
             captions.clear()
-            set { it.copy(phase = if (labMode) Phase.LAB_CALL else Phase.CALL, captions = emptyList(), ended = null, elapsedMs = 0,
+            set { it.copy(phase = if (labMode) Phase.LAB_CALL else Phase.CALL, captions = emptyList(), ended = null, elapsedMs = 0, labNote = null,
                 error = if (wasSetUp) com.watchage.futureself.lab.LabConstants.CANDLELIGHT else null, timeline = Timeline.AS_IS, previous = Timeline.AS_IS, switchedAt = 0L) }
             if (demo) FutureSelfDemo.install(context)
             ctl.start()
@@ -304,12 +327,13 @@ class FutureSelfViewModel @Inject constructor(
 
     private fun openLab() {
         lab.startCall(_ui.value.timeline, demo = _ui.value.demo)
-        route(true)
+        // Spec real-call-fixes RC-1.2: no route(true) here. Communication mode sent the lab's media-stream clips through
+        // call routing (silent or near silent on Samsung). The lab call stays in normal media mode, speaker or headphones.
         ctl.onLive()
         startTimer { lab.ui.value.elapsedMs }
     }
 
-    private fun openDevice() {
+    private fun openDevice(force: Boolean = false) {
         if (!online() || !client.hasWorker()) {
             set { it.copy(offline = true, error = if (!online()) LivePrompts.NO_NETWORK else null) }
             voice = OfflineVoice(context) { }
@@ -323,7 +347,7 @@ class FutureSelfViewModel @Inject constructor(
             val token = withContext(Dispatchers.IO) { client.liveToken() }
             val reg = registry
             if (token == null || reg == null) { set { it.copy(error = LivePrompts.TOKEN_FAILED, callState = LiveState.ENDED) }; return@launch }
-            if (ctl.state != CallState.CONNECTING) return@launch      // hung up while the token was fetched
+            if (ctl.state != CallState.CONNECTING && !(force && ctl.state == CallState.LIVE)) return@launch      // hung up while the token was fetched
             route(_ui.value.speakerOn)
             val ls = LipSync(sampleRate = LiveConstants.OUTPUT_RATE)
             val pl = PcmPlayer(LiveConstants.OUTPUT_RATE, ls)
@@ -358,22 +382,46 @@ class FutureSelfViewModel @Inject constructor(
     private val events = object : LiveEvents {
         override fun onState(state: LiveState) {
             set { it.copy(callState = state) }
-            if (state == LiveState.LIVE) viewModelScope.launch { ctl.onLive() }
-        }
-        override fun onAudio(pcm: ShortArray) { player?.enqueue(pcm) }
-        override fun onInterrupted() { player?.flush() }
-        override fun onCaption(fromUser: Boolean, text: String) {
-            synchronized(captions) {
-                val last = captions.lastOrNull()
-                if (last != null && last.fromUser == fromUser) captions[captions.size - 1] = last.copy(text = (last.text + " " + text.trim()).trim())
-                else captions += Caption(fromUser, text.trim())
-                while (captions.size > 6) captions.removeAt(0)
-                set { it.copy(captions = captions.toList()) }
+            if (state == LiveState.LIVE) viewModelScope.launch {
+                ctl.onLive()
+                pendingQuestion?.let { q -> pendingQuestion = null; session?.sendText(q) }
             }
         }
+        override fun onAudio(pcm: ShortArray) { player?.enqueue(pcm) }
+        override fun onInterrupted() { player?.flush(); captionTrack.clear(); captionCursorMs = 0L }
+        override fun onCaption(fromUser: Boolean, text: String) = addCaption(fromUser, text, timed = true)
         override fun onEnded(reason: EndReason) {
             set { it.copy(ended = reason, error = if (reason == EndReason.FAILED) LivePrompts.TOKEN_FAILED else if (reason == EndReason.DROPPED) LivePrompts.NO_NETWORK else null) }
             if (reason == EndReason.TIME) viewModelScope.launch { hangUp() }
+        }
+    }
+
+    /** Word-timed captions for the call (spec future-self-live-captions), and the playback clock they follow. */
+    val captionTrack = com.watchage.futureself.CaptionTrack()
+    @Volatile var captionClock: () -> Long = { player?.playedMs() ?: 0L }
+        private set
+    /** Where on the live audio clock the next transcript chunk's words start. */
+    private var captionCursorMs = 0L
+
+    private fun addCaption(fromUser: Boolean, text: String, timed: Boolean) {
+        synchronized(captions) {
+            val last = captions.lastOrNull()
+            if (last != null && last.fromUser == fromUser) captions[captions.size - 1] = last.copy(text = (last.text + " " + text.trim()).trim())
+            else captions += Caption(fromUser, text.trim())
+            while (captions.size > 6) captions.removeAt(0)
+            set { it.copy(captions = captions.toList()) }
+        }
+        // Gemini's transcript of its own voice: spread the chunk's words over the audio that arrived with it
+        // (LC-1.4), on the audio player's clock, so they appear as they are heard.
+        if (!fromUser && timed) {
+            val p = player ?: return
+            captionClock = { player?.playedMs() ?: 0L }
+            val words = com.watchage.futureself.WordTimings.tokens(text).size
+            if (words == 0) return
+            val start = maxOf(captionCursorMs, p.playedMs())
+            val end = maxOf(p.enqueuedMs(), start + words * 220L)
+            captionTrack.append(com.watchage.futureself.WordTimings.estimate(text.trim(), end - start, offsetMs = start))
+            captionCursorMs = end
         }
     }
 
@@ -386,8 +434,11 @@ class FutureSelfViewModel @Inject constructor(
         if (_ui.value.offline) {
             val r = result ?: return; val reg = registry ?: return
             val line = OfflineLines.line(text, current(), r, reg)
-            events.onCaption(true, text); events.onCaption(false, line)
-            voice?.speak(line) { ls -> renderer?.lipSync = ls }
+            events.onCaption(true, text); addCaption(false, line, timed = false)
+            voice?.speak(line, { ls -> renderer?.lipSync = ls }) { words ->
+                // Word times from the phone's voice (LC-1.1), on that line's own playback clock.
+                captionTrack.set(words); captionClock = { voice?.positionMs() ?: 0L }
+            }
         }
     }
 
@@ -405,7 +456,8 @@ class FutureSelfViewModel @Inject constructor(
     fun toggleCaptions() { if (labMode) lab.toggleCaptions(); set { it.copy(captionsOn = !it.captionsOn) } }
     fun toggleCamera() { if (labMode) lab.toggleCamera(); set { it.copy(cameraOn = !it.cameraOn) } }
     fun toggleSpeaker() {
-        if (labMode) { lab.toggleSpeaker { route(it) }; return }
+        // Speaker on: normal media mode. Speaker off (user update): call mode to the earpiece, voice-call stream.
+        if (labMode) { lab.toggleSpeaker { on -> if (on) releaseRoute() else route(false) }; return }
         val on = !_ui.value.speakerOn; route(on); set { it.copy(speakerOn = on) }
     }
     fun toggleDemo() { set { it.copy(demo = !it.demo) } }
@@ -416,6 +468,19 @@ class FutureSelfViewModel @Inject constructor(
 
     /** The person's box on screen for the pumpkin placement (FSV2-11.4). */
     fun personBox(viewW: Float, viewH: Float) = devicePersonBox(stillFace, viewW, viewH)
+
+    /** The head box on screen, framed the way the renderer frames the photo (BD-1.5). */
+    fun faceBox(viewW: Float, viewH: Float): com.watchage.futureself.Box? {
+        val s = stillFace ?: return null
+        val pw = s.photo.width.toFloat(); val ph = s.photo.height.toFloat()
+        val head = com.watchage.futureself.CallFraming.headBox(s.landmarks, pw)
+        return com.watchage.futureself.CallFraming.fallback(pw, ph, viewW, viewH, head).box(head)
+    }
+
+    /** A tiny copy of the photo; drawn stretched it reads as a ~40 px blur, for the letterbox fill (BD-1.4). */
+    val letterbox: android.graphics.Bitmap? by lazy {
+        stillFace?.photo?.let { p -> android.graphics.Bitmap.createScaledBitmap(p, (p.width / 28).coerceAtLeast(4), (p.height / 28).coerceAtLeast(4), true) }
+    }
     private var stillFace: FaceStill? = null
 
     /** The end card's one action from best_next_step (FSV2-7). */

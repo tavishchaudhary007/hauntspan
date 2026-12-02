@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -73,6 +74,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.res.imageResource
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 // ---------------------------------------------------------------- the switch clock
 
@@ -257,25 +264,123 @@ internal fun SmallPumpkin(look: TimelineLook, modifier: Modifier = Modifier) {
 
 // ---------------------------------------------------------------- the switch pill (FSV2-2.5, 2.6)
 
+/**
+ * The fallback's small pumpkin: the Home pumpkin with the looks age, 18% of the width, 16 dp from the top (below
+ * the status bar) and the right edge, always top right. On a switch the new pumpkin is drawn underneath at full
+ * strength and the old one fades out on top over 200 ms, so nothing behind ever shows through. No flicker.
+ */
+@Composable
+internal fun CornerPumpkin(looks: Map<Timeline, TimelineLook>, now: Timeline, face: com.watchage.futureself.Box?, widthPx: Float) {
+    val density = LocalDensity.current
+    val status = androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat()
+    // Mirrors the picture-in-picture button on the other side (user request): 44 dp, 12 dp from the top and the right
+    // edge. The call screen already sits below the status bar, so no inset is added here.
+    val spot = remember(widthPx, density) {
+        with(density) { com.watchage.futureself.CallFraming.cornerPumpkin(widthPx, 12.dp.toPx(), 44.dp.toPx(), 12.dp.toPx(), 44.dp.toPx()) }
+    }
+    // Both futures' art is built ahead, so a switch never waits.
+    val arts = Timeline.entries.associateWith { rememberPumpkinArt(looks[it]?.looksInt) }
+    val sizeDp = with(density) { spot.width.toDp() }
+    var shown by remember { mutableStateOf(now) }
+    var previous by remember { mutableStateOf(now) }
+    val fade = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(now) {
+        if (now == shown) return@LaunchedEffect
+        previous = shown; shown = now
+        fade.snapTo(0f)
+        fade.animateTo(1f, androidx.compose.animation.core.tween(200))
+    }
+    Box(Modifier.offset { IntOffset(spot.left.roundToInt(), spot.top.roundToInt()) }.size(sizeDp)
+        .semantics { contentDescription = "Pumpkin showing ${looks[now]?.looksInt ?: ""}" }, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val dst = IntSize(size.width.roundToInt(), size.height.roundToInt())
+            fun pumpkin(t: Timeline, alpha: Float) {
+                val art = arts[t]
+                if (art != null) {
+                    drawImage(art.body, dstOffset = IntOffset.Zero, dstSize = dst, alpha = alpha)
+                    drawImage(art.glow, dstOffset = IntOffset.Zero, dstSize = dst, alpha = 0.9f * alpha, blendMode = BlendMode.Plus)
+                } else drawSimplePumpkin(size.width / 2, size.height / 2, size.minDimension / 2, PumpkinLook.FRESH, alpha)
+            }
+            pumpkin(shown, 1f)
+            if (fade.value < 1f && previous != shown) pumpkin(previous, 1f - fade.value)
+        }
+        if (arts[shown] == null) looks[shown]?.let { Text(it.looksInt.toString(), color = Color.White, fontFamily = MonsterDisplay, fontSize = 16.sp) }
+    }
+}
+
+/** The real call's painted backdrop and its pumpkin seat (BD-2.1), from assets/future_call_backdrop.json. */
+internal fun loadSeat(context: android.content.Context): com.watchage.futureself.CallFraming.Seat = runCatching {
+    val o = com.google.gson.JsonParser.parseString(context.assets.open("future_call_backdrop.json").bufferedReader().use { it.readText() }).asJsonObject
+    com.watchage.futureself.CallFraming.Seat(
+        o.get("image_width").asFloat, o.get("image_height").asFloat,
+        o.get("seat_center_x").asFloat, o.get("seat_top_y").asFloat, o.get("seat_width").asFloat
+    )
+}.getOrDefault(com.watchage.futureself.CallFraming.Seat(768f, 1376f, 0.749f, 0.772f, 0.26f))
+
+/**
+ * The real call's scene below the person (BD-2.2 to 2.4): the painted porch full-bleed (Crop, anchored so the seat
+ * stays on screen), and the pumpkin sitting on the hay bale with a soft contact shadow. Only its inner candle glow
+ * moves, gently; it is static under reduced motion. Nothing here flickers on the person.
+ */
+@Composable
+internal fun PaintedBackdrop(looks: Map<Timeline, TimelineLook>, now: Timeline, still: Boolean, modifier: Modifier = Modifier,
+                             scene: com.watchage.futureself.CallFraming.LabScene? = null) {
+    val context = LocalContext.current
+    val seat = remember { loadSeat(context) }
+    val image = remember { androidx.compose.ui.graphics.ImageBitmap.imageResource(context.resources, com.watchage.R.drawable.future_call_backdrop) }
+    val arts = Timeline.entries.associateWith { rememberPumpkinArt(looks[it]?.looksInt) }
+    var clock by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(still) { if (!still) while (true) withFrameNanos { clock = it / 1e9f } }
+    val art = arts[now]
+    Canvas(modifier.fillMaxSize().semantics { contentDescription = "A porch at dusk, a carved pumpkin on a hay bale showing ${looks[now]?.looksInt ?: ""}" }) {
+        // One transform for the image and the pumpkin (spec real-call-fixes RC-3.1).
+        val b = scene?.backdrop ?: com.watchage.futureself.CallFraming.backdrop(size.width, size.height, seat)
+        drawImage(
+            image, IntOffset.Zero, IntSize(image.width, image.height),
+            IntOffset(b.left.roundToInt(), b.top.roundToInt()),
+            IntSize((seat.imageW * b.scale).roundToInt(), (seat.imageH * b.scale).roundToInt()),
+            filterQuality = androidx.compose.ui.graphics.FilterQuality.High
+        )
+        val p = scene?.pumpkin ?: b.pumpkin
+        val seated = scene?.seated ?: true
+        // Soft contact shadow on the bale.
+        if (seated) drawOval(Brush.radialGradient(listOf(Color(0xFF1A0D05).copy(alpha = 0.55f), Color.Transparent), center = Offset(p.left + p.width / 2, p.bottom), radius = p.width * 0.55f),
+            topLeft = Offset(p.left - p.width * 0.05f, p.bottom - p.width * 0.08f), size = Size(p.width * 1.1f, p.width * 0.16f))
+        val glow = if (still) 0.85f else (0.85f + 0.08f * sin(clock * 1.6f))      // a slow, gentle inner glow
+        if (art != null) {
+            // The art is cropped at 1.15x the pumpkin's radius, so grow the box and drop it until the pumpkin's
+            // own bottom (93.5% down the crop) sits on the seat.
+            val cw = p.width * 1.15f
+            val left = p.left + p.width / 2 - cw / 2
+            val top = p.bottom - cw * (2.15f / 2.3f)
+            val dst = IntSize(cw.roundToInt(), cw.roundToInt())
+            val off = IntOffset(left.roundToInt(), top.roundToInt())
+            drawImage(art.body, dstOffset = off, dstSize = dst)
+            drawImage(art.glow, dstOffset = off, dstSize = dst, alpha = glow, blendMode = BlendMode.Plus)
+        } else drawSimplePumpkin(p.left + p.width / 2, p.top + p.height / 2, p.width / 2, PumpkinLook.FRESH, glow)
+    }
+}
+
+// ---------------------------------------------------------------- the switch pill (FSV2-2.5, 2.6)
+
 /** "A <-> B" with each future's label above it. Hidden when only one future rendered. */
 @Composable
-internal fun SwitchPill(looks: Map<Timeline, TimelineLook>, now: Timeline, available: List<Timeline>, onSwitch: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SwitchPill(looks: Map<Timeline, TimelineLook>, now: Timeline, available: List<Timeline>, onSwitch: () -> Unit, modifier: Modifier = Modifier,
+                        labels: com.watchage.futureself.SwitchLabels? = null) {
     if (available.size < 2) return
+    val a = labels?.asIs ?: "As is"; val f = labels?.fixed ?: "Fixed"
+    val spoken = labels?.let { "Switch future. Now: ${it.spoken(now)}" } ?: "Switch future. Now: ${looks[now]?.title ?: now.label}"
+    // Just the pill: the "Nothing changes / Fix ..." labels above it were removed (user request).
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            Timeline.entries.forEach { t ->
-                Text(looks[t]?.title ?: t.label, color = if (t == now) Color.White else Color.White.copy(alpha = 0.6f), fontFamily = LabNotes, fontSize = 11.sp, textAlign = TextAlign.Center)
-            }
-        }
         Row(
             Modifier.padding(top = 4.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)).clickable(onClick = onSwitch)
                 .heightIn(min = 40.dp).padding(horizontal = 16.dp, vertical = 8.dp)
-                .semantics { role = Role.Switch; contentDescription = "Switch future. Now: ${looks[now]?.title ?: now.label}" },
+                .semantics { role = Role.Switch; contentDescription = spoken },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("A", color = if (now == Timeline.AS_IS) Premium.Lamp else Color.White.copy(alpha = 0.6f), fontFamily = LabNotes, fontSize = 16.sp)
+            Text(a, color = if (now == Timeline.AS_IS) Premium.Lamp else Color.White.copy(alpha = 0.6f), fontFamily = LabNotes, fontSize = 16.sp)
             Text("\u21C4", color = Color.White, fontSize = 16.sp)
-            Text("B", color = if (now == Timeline.FIXED) Premium.Lamp else Color.White.copy(alpha = 0.6f), fontFamily = LabNotes, fontSize = 16.sp)
+            Text(f, color = if (now == Timeline.FIXED) Premium.Lamp else Color.White.copy(alpha = 0.6f), fontFamily = LabNotes, fontSize = 16.sp)
         }
     }
 }
@@ -315,7 +420,7 @@ internal fun EndCardContent(
     action: String?, reminderSet: Boolean, onRemind: (() -> Unit)?, onClose: () -> Unit
 ) {
     val a = looks[Timeline.AS_IS]; val b = looks[Timeline.FIXED]
-    Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("The line goes quiet.", color = Color.White, fontFamily = MonsterDisplay, fontSize = 26.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -344,3 +449,28 @@ internal fun EndCardContent(
 @Composable
 private fun Text(text: String, color: Color, fontFamily: androidx.compose.ui.text.font.FontFamily? = null, fontSize: androidx.compose.ui.unit.TextUnit, textAlign: TextAlign? = null, modifier: Modifier = Modifier) =
     androidx.compose.material3.Text(text, color = color, fontFamily = fontFamily, fontSize = fontSize, textAlign = textAlign, modifier = modifier)
+
+// ---------------------------------------------------------------- previews (future-self-backdrops-v2)
+
+private val bdLooks = mapOf(
+    Timeline.AS_IS to TimelineLook(Timeline.AS_IS, 70.0, 77.0, 0.75, "Nothing changes", declining = true),
+    Timeline.FIXED to TimelineLook(Timeline.FIXED, 70.0, 71.0, 0.6, "Fix sleep duration", "sleep duration", "+0.5 h sleep duration", false, 2.1)
+)
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Real call: backdrop and seated pumpkin", widthDp = 360, heightDp = 780)
+@Composable private fun PreviewSeated() = PaintedBackdrop(bdLooks, Timeline.AS_IS, still = false)
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Real call: reduced motion", widthDp = 360, heightDp = 640)
+@Composable private fun PreviewSeatedStill() = PaintedBackdrop(bdLooks, Timeline.FIXED, still = true)
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Fallback: corner pumpkin, face clear", widthDp = 360, heightDp = 780)
+@Composable private fun PreviewCorner() = androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF3A3630))) {
+    val w = with(LocalDensity.current) { maxWidth.toPx() }
+    CornerPumpkin(bdLooks, Timeline.AS_IS, com.watchage.futureself.Box(w * 0.2f, 300f, w * 0.8f, 1100f), w)
+}
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Fallback: face in the top right, pumpkin moves left", widthDp = 360, heightDp = 780)
+@Composable private fun PreviewCornerMoved() = androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF3A3630))) {
+    val w = with(LocalDensity.current) { maxWidth.toPx() }
+    CornerPumpkin(bdLooks, Timeline.FIXED, com.watchage.futureself.Box(w * 0.5f, 60f, w, 900f), w)
+}

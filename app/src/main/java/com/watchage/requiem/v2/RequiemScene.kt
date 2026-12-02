@@ -31,15 +31,21 @@ data class EndInfo(val genre: String, val worst: String, val doctor: String?)
 
 /** Everything the scene needs for one frame. The same scene is drawn on screen and into the exported video. */
 data class SceneInput(
-    val analysis: NightAnalysis,
-    /** 0..1 through the 90 s piece. */
-    val progress: Float,
+    var analysis: NightAnalysis,
+    /** 0..1 through the piece. */
+    var progress: Float,
     /** Seconds, for slow motion (record spin, moon glow). Ignored when [reduced]. */
-    val timeSec: Float,
-    val reduced: Boolean,
+    var timeSec: Float,
+    var reduced: Boolean,
     val labelFont: Typeface? = null,
     val titleFont: Typeface? = null,
-    val end: EndInfo? = null,
+    var end: EndInfo? = null,
+    /** 0..1 on each lub-dub, for the needle line (RP-2.2). */
+    var pulse: Float = 0f,
+    /** The record's spin angle in degrees (RP-6). */
+    var spinDeg: Float = 0f,
+    /** The thin progress bar under the phonograph: on in the exported video, off on screen (the player has a seek bar). */
+    var showProgress: Boolean = true,
     /** "Hauntspan · music by Lyria (AI)" in the video export. */
     val tag: String? = null
 )
@@ -115,11 +121,11 @@ fun DrawScope.drawRequiemScene(s: SceneInput) {
 
     // the night's heart rate, a ghostly line; the past is bright, the future dim
     val pts = 200
-    val curve = RequiemShape.curve(a, pts)
+    val c0 = SceneCache.of(a); val curve = c0.curve
     val top = h * 0.30f
     val bottom = horizon - h * 0.04f
-    val path = Path()
-    val done = Path()
+    val path = c0.path.apply { rewind() }
+    val done = c0.done.apply { rewind() }
     var started = false
     var doneStarted = false
     for (k in 0 until pts) {
@@ -131,55 +137,54 @@ fun DrawScope.drawRequiemScene(s: SceneInput) {
         if (f <= s.progress) { if (!doneStarted) { done.moveTo(x, y); doneStarted = true } else done.lineTo(x, y) }
     }
     drawPath(path, Color(0xFF7CFFB2).copy(alpha = 0.25f), style = Stroke(width = 3f, cap = StrokeCap.Round))
-    drawPath(done, Color(0xFF7CFFB2), style = Stroke(width = 5f, cap = StrokeCap.Round))
+    // The heard line pulses on each lub-dub (RP-2.2).
+    if (s.pulse > 0.01f) drawPath(done, Color(0xFF7CFFB2).copy(alpha = 0.35f * s.pulse), style = c0.glowStroke)
+    drawPath(done, Color(0xFF7CFFB2), style = c0.pulseStroke)
 
     // time ticks along the horizon: every hour of the night
-    val zone = ZoneId.systemDefault()
-    val hourFmt = DateTimeFormatter.ofPattern("h a", Locale.ENGLISH)
-    val first = Instant.ofEpochMilli(a.night.startMs).atZone(zone).withMinute(0).withSecond(0).withNano(0).plusHours(1)
-    var tick = first
-    val label = paint(s.labelFont, h * 0.018f, Color(0xFF9AA0C8))
-    while (tick.toInstant().toEpochMilli() < a.night.endMs) {
-        val f = ((tick.toInstant().toEpochMilli() - a.night.startMs) / a.durationMs.toDouble()).toFloat()
-        val x = xOf(f)
+    val label = c0.labelPaint(s.labelFont, h * 0.018f, Color(0xFF9AA0C8))
+    for (i in c0.tickFrac.indices) {
+        val x = xOf(c0.tickFrac[i])
         if (x in 0f..w) {
-            drawLine(Color(0xFF9AA0C8).copy(alpha = 0.6f), Offset(x, horizon), Offset(x, horizon + h * 0.012f), 2f)
-            text(hourFmt.format(tick).lowercase(), x, horizon + h * 0.035f, label, centre = true)
+            drawLine(TickColor, Offset(x, horizon), Offset(x, horizon + h * 0.012f), 2f)
+            text(c0.tickText[i], x, horizon + h * 0.035f, label, centre = true)
         }
-        tick = tick.plusHours(1)
     }
 
     // ghosts: one rises from a grave at each spike
     if (!s.reduced) {
-        val labels = RequiemSceneModel.ghostLabels(a, zone)
-        val marks = RequiemShape.markers(a)
+        val labels = c0.labels
+        val marks = c0.marks
         marks.forEachIndexed { i, m ->
             val t = (s.progress - m) / GHOST_SPAN
             if (t in 0f..1f) {
                 val x = xOf(m)
                 val rise = h * 0.14f * t
                 val alpha = (1f - t).coerceIn(0f, 1f)
-                drawGhost(x, horizon - h * 0.02f - rise, w * 0.05f, alpha)
-                text(labels[i], x, horizon - h * 0.02f - rise - w * 0.07f, paint(s.labelFont, h * 0.02f, Color(0xFFE8E4FF).copy(alpha = alpha)), centre = true)
+                drawGhost(c0.ghost, x, horizon - h * 0.02f - rise, w * 0.05f, alpha)
+                val gp = c0.ghostPaint(s.labelFont, h * 0.02f); gp.alpha = (alpha * 255).toInt()
+                text(labels[i], x, horizon - h * 0.02f - rise - w * 0.07f, gp, centre = true)
             }
         }
     }
 
-    drawPhonograph(s, w, h, horizon)
+    drawPhonograph(c0, s, w, h, horizon)
 
-    // progress bar (the only thing that moves when motion is reduced)
-    val barY = h * 0.955f
-    drawRoundRect(Color.White.copy(alpha = 0.15f), Offset(w * 0.1f, barY), Size(w * 0.8f, h * 0.006f), CornerRadius(8f))
-    drawRoundRect(Color(0xFF7CFFB2), Offset(w * 0.1f, barY), Size(w * 0.8f * s.progress, h * 0.006f), CornerRadius(8f))
-    drawCircle(Color(0xFF7CFFB2), h * 0.008f, Offset(w * 0.1f + w * 0.8f * s.progress, barY + h * 0.003f))
+    // progress bar (the only thing that moves when motion is reduced); the screen has its own seek bar, so only the video shows it
+    if (s.showProgress) {
+        val barY = h * 0.955f
+        drawRoundRect(Color.White.copy(alpha = 0.15f), Offset(w * 0.1f, barY), Size(w * 0.8f, h * 0.006f), CornerRadius(8f))
+        drawRoundRect(Color(0xFF7CFFB2), Offset(w * 0.1f, barY), Size(w * 0.8f * s.progress, h * 0.006f), CornerRadius(8f))
+        drawCircle(Color(0xFF7CFFB2), h * 0.008f, Offset(w * 0.1f + w * 0.8f * s.progress, barY + h * 0.003f))
+    }
 
     s.tag?.let { text(it, w * 0.5f, h * 0.985f, paint(s.labelFont, h * 0.016f, Color(0xFFBFC3E8)), centre = true) }
 
     s.end?.let { drawEnd(s, it, w, h) }
 }
 
-private fun DrawScope.drawGhost(cx: Float, cy: Float, r: Float, alpha: Float) {
-    val p = Path().apply {
+private fun DrawScope.drawGhost(p: Path, cx: Float, cy: Float, r: Float, alpha: Float) {
+    p.rewind(); p.apply {
         moveTo(cx - r, cy + r * 1.4f)
         lineTo(cx - r, cy)
         cubicTo(cx - r, cy - r * 1.5f, cx + r, cy - r * 1.5f, cx + r, cy)
@@ -193,7 +198,7 @@ private fun DrawScope.drawGhost(cx: Float, cy: Float, r: Float, alpha: Float) {
 }
 
 /** A haunted phonograph: a box, a spinning record, a horn and an arm whose needle rests on the record. */
-private fun DrawScope.drawPhonograph(s: SceneInput, w: Float, h: Float, horizon: Float) {
+private fun DrawScope.drawPhonograph(c0: SceneCache, s: SceneInput, w: Float, h: Float, horizon: Float) {
     val cx = w * 0.5f
     val baseTop = h * 0.78f
     val wood = Color(0xFF2A1B14)
@@ -201,16 +206,25 @@ private fun DrawScope.drawPhonograph(s: SceneInput, w: Float, h: Float, horizon:
     drawRoundRect(Color(0xFF3A271C), Offset(cx - w * 0.3f, baseTop), Size(w * 0.6f, h * 0.012f), CornerRadius(8f))
     val rc = Offset(cx - w * 0.06f, baseTop - h * 0.005f)
     val rr = w * 0.16f
-    // the record: a flattened disc that spins
-    val spin = if (s.reduced) 0f else (s.timeSec * 120f) % 360f
+    // The record never moves (RP-6.1). See DiscGeometry for these measurements.
     drawOval(Color(0xFF0B0B10), Offset(rc.x - rr, rc.y - rr * 0.22f), Size(rr * 2, rr * 0.44f))
-    rotate(spin, rc) {
-        // a groove highlight that sweeps round, so the spin shows even on a flat disc
-        drawArc(Color.White.copy(alpha = 0.18f), -20f, 40f, false, Offset(rc.x - rr * 0.8f, rc.y - rr * 0.18f), Size(rr * 1.6f, rr * 0.36f), style = Stroke(3f))
-    }
     drawOval(Color(0xFF7A2E1E), Offset(rc.x - rr * 0.3f, rc.y - rr * 0.07f), Size(rr * 0.6f, rr * 0.14f))
+    // Only the groove shine and a label marker turn, drawn flat about the spindle and mapped onto the disc's own
+    // tilted plane by one matrix, clipped to the disc ellipse.
+    if (!s.reduced) drawIntoCanvas { canvas ->
+        val nc = canvas.nativeCanvas
+        nc.save()
+        c0.discClip.reset(); c0.discClip.addOval(rc.x - rr, rc.y - rr * DiscGeometry.TILT, rc.x + rr, rc.y + rr * DiscGeometry.TILT, android.graphics.Path.Direction.CW)
+        nc.clipPath(c0.discClip)
+        DiscGeometry.matrix(s.spinDeg, w, h, c0.discMatrix)
+        nc.concat(c0.discMatrix)
+        c0.shinePaint.strokeWidth = 3f / DiscGeometry.TILT * 0.5f
+        nc.drawArc(-rr * 0.8f, -rr * 0.8f, rr * 0.8f, rr * 0.8f, -20f, 40f, false, c0.shinePaint)
+        nc.drawCircle(rr * 0.22f, 0f, rr * 0.035f, c0.markerPaint)
+        nc.restore()
+    }
     // the horn
-    val horn = Path().apply {
+    val horn = c0.horn.apply { rewind() }.apply {
         moveTo(cx - w * 0.28f, baseTop)
         lineTo(cx - w * 0.43f, baseTop - h * 0.12f)
         lineTo(cx - w * 0.19f, baseTop - h * 0.11f)
@@ -253,5 +267,50 @@ private fun DrawScope.text(t: String, x: Float, y: Float, p: Paint, centre: Bool
             }
             if (line.isNotEmpty()) c.nativeCanvas.drawText(line, x, yy, p)
         }
+    }
+}
+
+/** Per-night values the scene used to rebuild every frame (the cause of the lag): the curve, spike marks and labels, and one label paint. */
+private val TickColor = Color(0xFF9AA0C8).copy(alpha = 0.6f)
+
+private class SceneCache(val a: NightAnalysis) {
+    val curve = RequiemShape.curve(a, 200)
+    val marks = RequiemShape.markers(a)
+    val labels = RequiemSceneModel.ghostLabels(a, ZoneId.systemDefault())
+    // Reused every frame (RQ-3.4): paths, the hour ticks and their labels, paints.
+    val path = Path(); val done = Path(); val ghost = Path(); val horn = Path()
+    val discClip = android.graphics.Path(); val discMatrix = android.graphics.Matrix()
+    val shinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = android.graphics.Color.argb(46, 255, 255, 255) }
+    val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(200, 232, 228, 255) }
+    val pulseStroke = Stroke(width = 5f, cap = StrokeCap.Round)
+    val glowStroke = Stroke(width = 14f, cap = StrokeCap.Round)
+    val tickFrac: FloatArray; val tickText: Array<String>
+    init {
+        val fmt = DateTimeFormatter.ofPattern("h a", Locale.ENGLISH)
+        var tick = Instant.ofEpochMilli(a.night.startMs).atZone(ZoneId.systemDefault()).withMinute(0).withSecond(0).withNano(0).plusHours(1)
+        val step = if (a.durationMs > 14 * 3_600_000L) 2L else 1L      // a whole day: every 2 hours
+        val fr = ArrayList<Float>(); val tx = ArrayList<String>()
+        while (tick.toInstant().toEpochMilli() < a.night.endMs) {
+            fr += ((tick.toInstant().toEpochMilli() - a.night.startMs) / a.durationMs.coerceAtLeast(1L).toDouble()).toFloat()
+            tx += fmt.format(tick).lowercase()
+            tick = tick.plusHours(step)
+        }
+        tickFrac = fr.toFloatArray(); tickText = tx.toTypedArray()
+    }
+    private var gp: Paint? = null; private var gpSize = -1f
+    fun ghostPaint(face: Typeface?, size: Float): Paint {
+        val q = gp
+        if (q != null && gpSize == size) return q
+        return paint(face, size, Color(0xFFE8E4FF)).also { gp = it; gpSize = size }
+    }
+    private var p: Paint? = null; private var pSize = -1f
+    fun labelPaint(face: Typeface?, size: Float, color: Color): Paint {
+        val q = p
+        if (q != null && pSize == size) return q
+        return paint(face, size, color).also { p = it; pSize = size }
+    }
+    companion object {
+        @Volatile private var last: SceneCache? = null
+        fun of(a: NightAnalysis): SceneCache = last?.takeIf { it.a === a } ?: SceneCache(a).also { last = it }
     }
 }

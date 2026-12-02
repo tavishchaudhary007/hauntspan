@@ -21,7 +21,7 @@ import com.watchage.ghosts.GhostModel
 import com.watchage.ghosts.GhostScene
 import com.watchage.ghosts.GhostText
 import com.watchage.requiem.DemoNight
-import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.HauntedCard
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
 import java.time.ZoneId
@@ -38,7 +38,7 @@ fun GhostCard(
     modifier: Modifier = Modifier
 ) {
     val zone = remember { ZoneId.systemDefault() }
-    GlassCard(modifier.fillMaxWidth()) {
+    HauntedCard(modifier.fillMaxWidth()) {
         Text("Ghost ${g.number} of $of", style = PremiumType.Section)
         Text(GhostText.line(g, zone), style = PremiumType.CardTitle)
         Spacer(Modifier.height(8.dp))
@@ -64,7 +64,7 @@ fun GhostList(scene: GhostScene, onPick: (Ghost) -> Unit, modifier: Modifier = M
         when (scene) {
             GhostScene.Friendly -> Text(GhostText.FRIENDLY, style = PremiumType.CardTitle)
             is GhostScene.Haunted -> scene.ghosts.forEach { g ->
-                GlassCard(Modifier.fillMaxWidth(), onClick = { onPick(g) }) {
+                HauntedCard(Modifier.fillMaxWidth(), onClick = { onPick(g) }) {
                     Text(GhostText.describe(g, scene.ghosts.size, zone), style = PremiumType.Body.copy(color = Premium.TextPrimary))
                 }
             }

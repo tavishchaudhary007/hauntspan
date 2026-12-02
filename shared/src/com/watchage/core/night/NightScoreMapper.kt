@@ -4,13 +4,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Spec heartbeat-requiem-v2. Pure Kotlin. */
-enum class Genre(val id: String, val title: String, val prompt: String, val calm: Boolean) {
-    LOFI("lofi", "Lo-fi Tombstones", "lo-fi hip hop, dusty vinyl, mellow Rhodes", true),
-    JAZZ("jazz", "Midnight S\u00E9ance Jazz", "smoky late-night jazz trio, brushed drums, upright bass", true),
-    PIANO("piano", "Moonlit Piano", "solo felt piano, gentle, reflective", true),
-    SYNTH("synth", "Neon Crypt Synthwave", "80s synthwave, analog pads, gated drums", false),
-    RAAG("raag", "Raag Raatri", "Indian classical, sitar, tanpura drone, soft tabla", true),
-    HOUSE("house", "Graveyard House", "deep house, warm sub bass, airy pads", false);
+enum class Genre(val id: String, val title: String, val prompt: String) {
+    LOFI("lofi", "Lo-fi Tombstones", "lo-fi hip hop, dusty vinyl, mellow Rhodes"),
+    JAZZ("jazz", "Midnight S\u00E9ance Jazz", "smoky late-night jazz trio, brushed drums, upright bass"),
+    PIANO("piano", "Moonlit Piano", "solo felt piano, gentle, reflective"),
+    SYNTH("synth", "Neon Crypt Synthwave", "80s synthwave, analog pads, gated drums"),
+    RAAG("raag", "Raag Raatri", "Indian classical, sitar, tanpura drone, soft tabla"),
+    HOUSE("house", "Graveyard House", "deep house, warm sub bass, airy pads");
 
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: LOFI }
 }
@@ -100,6 +100,14 @@ object NightScoreMapper {
             weights.forEach { (k, w) -> if (w >= 0.05) prompts += WeightedText(RequiemV2.STAGE_TEXT.getValue(k), round2(w.coerceAtMost(RequiemV2.STAGE_WEIGHT_MAX))) }
             val hit = analysis.spikes.filter { it.startMs < b && it.endMs >= a }.maxByOrNull { it.severity }
             if (hit != null) prompts += WeightedText(RequiemV2.SPIKE_TEXT, round2(0.2 + 0.4 * hit.severity.coerceIn(0.0, 1.0)))
+            // The heartbeat itself, always present: a lub-dub pulse whose feel follows this slice's heart rate.
+            val feel = when {
+                hr >= median * 1.15 -> "racing"
+                hr >= median * 1.04 -> "quickening"
+                hr <= median * 0.94 -> "slow, deep"
+                else -> "steady"
+            }
+            prompts += WeightedText("$feel heartbeat, soft lub-dub kick drum pulse on every beat", round2(0.35 + 0.25 * (d - RequiemV2.LEVEL_MIN) / (RequiemV2.LEVEL_MAX - RequiemV2.LEVEL_MIN)))
 
             val playAt = i * RequiemV2.SEGMENT_SECONDS.toDouble()
             out += ScoreUpdate(i, playAt, (playAt - RequiemV2.LEAD_SECONDS).coerceAtLeast(0.0), prompts, bpm, round2(d), round2((d + 0.5 * (hr - median) / median).coerceIn(RequiemV2.LEVEL_MIN, RequiemV2.LEVEL_MAX)))

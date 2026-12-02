@@ -30,7 +30,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.watchage.Evidence
 import com.watchage.engine.AgeResult
 import com.watchage.engine.MetricSeriesBuilder
-import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.HauntedCard
 import com.watchage.ui.components.MetricCatalog
 import com.watchage.ui.components.MetricLineChart
 import com.watchage.ui.components.StateChip
@@ -78,7 +78,7 @@ fun MetricDetailScreen(
         val state = years?.let { MetricState.forYears(it) }
         val target = info.target(ui.age)
 
-        GlassCard(Modifier.fillMaxWidth()) {
+        HauntedCard(Modifier.fillMaxWidth(), state = state) {
             Text(info.room.uppercase(), style = PremiumType.Section)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
@@ -105,7 +105,7 @@ fun MetricDetailScreen(
             Text(info.explanation, style = PremiumType.Body)
         }
 
-        GlassCard(Modifier.fillMaxWidth()) {
+        HauntedCard(Modifier.fillMaxWidth()) {
             Text("LAST $DETAIL_DAYS DAYS", style = PremiumType.Section)
             Spacer(Modifier.height(10.dp))
             if (series.hasData) {
@@ -114,7 +114,8 @@ fun MetricDetailScreen(
                     sparse = series.sparse,
                     target = target,
                     color = state?.color ?: Premium.Lamp,
-                    format = { info.format(it) }
+                    format = { info.format(it) },
+                    unit = info.unit
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -131,7 +132,7 @@ fun MetricDetailScreen(
             }
         }
 
-        GlassCard(Modifier.fillMaxWidth()) {
+        HauntedCard(Modifier.fillMaxWidth()) {
             Text("WHAT DATA IT USED", style = PremiumType.Section)
             Spacer(Modifier.height(6.dp))
             Text(info.dataUsed, style = PremiumType.Body)

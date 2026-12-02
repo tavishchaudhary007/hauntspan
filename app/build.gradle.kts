@@ -54,6 +54,13 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // Release-like, debug-signed, profileable: what the Macrobenchmark measures (RQ-3.8).
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+        }
     }
 
     compileOptions {
@@ -165,6 +172,7 @@ dependencies {
     implementation(libs.camera.video)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
+    implementation(libs.profileinstaller)       // installs the Baseline Profile (RQ-3.8)
 
     // Debug tooling
     debugImplementation(libs.androidx.compose.ui.tooling)

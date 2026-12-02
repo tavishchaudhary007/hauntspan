@@ -37,6 +37,8 @@ import kotlin.math.sin
 class AgingRenderer(
     private val face: FaceStill,
     private val mesh: FaceMesh,
+    /** The drawn wrinkle, spot and sag textures (the original fallback look, restored on request). */
+    private val textures: AgingTextures,
     /** The lip-sync source to read each frame (model audio or offline speech). */
     @Volatile var lipSync: LipSync? = null
 ) : GLSurfaceView.Renderer {
@@ -77,7 +79,7 @@ class AgingRenderer(
     }
 
     private var bgProg = 0; private var meshProg = 0; private var darkProg = 0; private var creaseProg = 0
-    private val tex = IntArray(3)          // photo, hair, person
+    private val tex = IntArray(6)          // photo, hair, person, sag, spots, wrinkles
     private lateinit var quad: FloatBuffer
     private lateinit var posBuf: FloatBuffer
     private lateinit var staticBuf: FloatBuffer
@@ -99,10 +101,11 @@ class AgingRenderer(
         meshProg = Shaders.program(Shaders.MESH_VS, Shaders.MESH_FS)
         darkProg = Shaders.program(Shaders.DARK_VS, Shaders.DARK_FS)
         creaseProg = Shaders.program(Shaders.CREASE_VS, Shaders.CREASE_FS)
-        GLES30.glGenTextures(3, tex, 0)
+        GLES30.glGenTextures(6, tex, 0)
         upload(tex[0], face.photo)
         upload(tex[1], face.hairMask ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
         upload(tex[2], face.personMask ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) })
+        upload(tex[3], textures.sag); upload(tex[4], textures.spots); upload(tex[5], textures.wrinkles)
 
         quad = floats(floatArrayOf(0f, 0f, pw, 0f, 0f, ph, pw, ph))
         val n = mesh.vertexCount
@@ -145,7 +148,13 @@ class AgingRenderer(
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES30.glViewport(0, 0, width, height)
         vw = width.toFloat(); vh = height.toFloat()
+        // No zoom, nobody cut off (spec future-self-backdrops-v2 BD-1.1 to 1.3).
+        frame = com.watchage.futureself.CallFraming.fallback(pw, ph, vw, vh, com.watchage.futureself.CallFraming.headBox(face.landmarks, pw))
     }
+
+    /** Photo px to view px; set when the surface size is known. */
+    @Volatile var frame: com.watchage.futureself.CallFraming.Frame? = null
+        private set
 
     override fun onDrawFrame(gl: GL10?) {
         val now = SystemClock.uptimeMillis()
@@ -162,7 +171,7 @@ class AgingRenderer(
             pose.sway = (sin(t / 2300.0) * 0.6 + sin(t / 3700.0) * 0.4).toFloat()
             pose.breath = (0.5 + 0.5 * sin(t / 4000.0 * 2 * Math.PI)).toFloat()
             pose.nod = if (listening) (0.5 * (1 - cos(t / 700.0 * 2 * Math.PI))).toFloat() else 0f
-            pose.flicker = (0.95 + 0.03 * sin(t / 90.0) + 0.02 * sin(t / 37.0)).toFloat()
+            pose.flicker = 1f      // the person is drawn steady: no candle flicker (BD-1.6)
         }
         warp.apply(pose, warped)
         matrix()
@@ -171,23 +180,27 @@ class AgingRenderer(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_STENCIL_BUFFER_BIT)
         drawBackground()
         drawMesh()
-        if (pose.intensity > 0.01f) drawCreases()
+        // Procedural creases are off: the original drawn textures are back (user request).
         if (pose.mouthOpen > 0.02f && mouthCount > 0) drawMouth()
     }
 
-    /** Photo px -> NDC: cover the view, centred on the face, with sway, breathing and nod. */
+    /**
+     * Photo px -> NDC: the framed photo (no zoom, BD-1), with a slight sway, breathing and nod about the face.
+     */
     private fun matrix() {
-        val s = maxOf(vw / pw, vh / ph) * 1.15f
+        val fr = frame ?: com.watchage.futureself.CallFraming.Frame(0f, 0f, minOf(vw / pw, vh / ph), true)
+        val s = fr.scale
         val ang = Math.toRadians(1.2 * pose.sway).toFloat()
         val sc = 1f + 0.006f * pose.breath
         val c = cos(ang) * sc; val sn = sin(ang) * sc
         val ty = 0.008f * fh * pose.nod
-        val kx = 2f * s / vw; val ky = -2f * s / vh
-        m[0] = c * kx; m[1] = sn * ky; m[2] = 0f
-        m[3] = -sn * kx; m[4] = c * ky; m[5] = 0f
-        val tx = -(c * fcx - sn * fcy)
-        val tyy = -(sn * fcx + c * fcy) + ty
-        m[6] = tx * kx; m[7] = tyy * ky; m[8] = 1f
+        val kx = 2f / vw; val ky = -2f / vh
+        // q = fc + R(p - fc) + (0, ty); view = frame.left/top + s q; ndc = view * k - 1 (y flipped).
+        val ox = fcx - (c * fcx - sn * fcy)
+        val oy = fcy - (sn * fcx + c * fcy) + ty
+        m[0] = s * c * kx; m[1] = s * sn * ky; m[2] = 0f
+        m[3] = -s * sn * kx; m[4] = s * c * ky; m[5] = 0f
+        m[6] = (fr.left + s * ox) * kx - 1f; m[7] = (fr.top + s * oy) * ky + 1f; m[8] = 1f
     }
 
     private fun drawBackground() {
@@ -221,6 +234,8 @@ class AgingRenderer(
         GLES30.glUseProgram(p)
         GLES30.glUniformMatrix3fv(GLES30.glGetUniformLocation(p, "uM"), 1, false, m, 0)
         GLES30.glUniform2f(GLES30.glGetUniformLocation(p, "uPhotoSize"), pw, ph)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(p, "uTexel"), 1f / pw, 1f / ph)
+        bind(p, "uSag", 2, tex[3]); bind(p, "uSpots", 3, tex[4]); bind(p, "uWrinkles", 4, tex[5])
         GLES30.glUniform1f(GLES30.glGetUniformLocation(p, "uI"), pose.intensity)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(p, "uFlicker"), pose.flicker)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(p, "uBlink"), pose.blink)
@@ -443,34 +458,48 @@ void main() {
   float g = dot(c, vec3(0.299, 0.587, 0.114));
   vec3 silver = clamp(mix(vec3(g), vec3(0.80, 0.81, 0.85), 0.45) * (0.7 + 0.5 * g) + 0.14, 0.0, 1.0);
   c = mix(c, silver, m * uI * 0.85);
-  float a = clamp(texture(uPerson, vTex).a, 0.0, 1.0);
-  o = vec4(c * uFlicker * a, a);
+  // The captured photo with its own background (BD-1): opaque inside the photo; the view clears to transparent
+  // around it, so the blurred letterbox fill shows in any bars.
+  o = vec4(c * uFlicker, 1.0);
 }"""
 
     const val MESH_VS = """#version 300 es
 in vec2 aPos; in vec2 aOrig; in vec2 aUv; in float aSkin; in float aEdge; in float aUnder;
 uniform mat3 uM; uniform vec2 uPhotoSize;
-out vec2 vPhoto; out float vSkin; out float vEdge;
+out vec2 vPhoto; out vec2 vUv; out float vSkin; out float vEdge; out float vUnder;
 void main() {
   vec3 p = uM * vec3(aPos, 1.0); gl_Position = vec4(p.xy, 0.0, 1.0);
   vPhoto = aOrig / uPhotoSize;
-  vSkin = aSkin; vEdge = aEdge;
+  vUv = vec2(aUv.x, 1.0 - aUv.y);   // texture pixel y = (1 - v) * 1024
+  vSkin = aSkin; vEdge = aEdge; vUnder = aUnder;
 }"""
 
-    // Skin grade only (FS-3.2); the drawn textures are gone (FSV2-9). Premultiplied output.
+    // The original look (FS-3): sag shading, age spots, sharpened wrinkles, then the skin grade.
     const val MESH_FS = """#version 300 es
 precision highp float;
-in vec2 vPhoto; in float vSkin; in float vEdge; out vec4 o;
-uniform sampler2D uPhoto; uniform float uI; uniform float uFlicker; uniform float uBlink;
+in vec2 vPhoto; in vec2 vUv; in float vSkin; in float vEdge; in float vUnder; out vec4 o;
+uniform sampler2D uPhoto; uniform sampler2D uSag; uniform sampler2D uSpots; uniform sampler2D uWrinkles;
+uniform float uI; uniform float uFlicker; uniform float uBlink; uniform vec2 uTexel;
 void main() {
   vec3 c = texture(uPhoto, vPhoto).rgb;
   float skin = clamp(vSkin, 0.0, 1.0);
   if (uI > 0.0) {
+    vec4 sag = texture(uSag, vUv);
+    c *= mix(vec3(1.0), sag.rgb, sag.a * uI);
+    vec4 sp = texture(uSpots, vUv);
+    c = mix(c, c * sp.rgb, sp.a * uI);
+    vec2 tx = vec2(1.5 / 1024.0);
+    vec4 w = texture(uWrinkles, vUv);
+    vec4 b = (texture(uWrinkles, vUv + vec2(tx.x, 0.0)) + texture(uWrinkles, vUv - vec2(tx.x, 0.0))
+            + texture(uWrinkles, vUv + vec2(0.0, tx.y)) + texture(uWrinkles, vUv - vec2(0.0, tx.y))) * 0.25;
+    vec4 wsh = clamp(w + (w - b) * 0.6, 0.0, 1.0);
+    c = mix(c, c * wsh.rgb, wsh.a * uI);
     float g = dot(c, vec3(0.299, 0.587, 0.114));
     vec3 graded = mix(vec3(g), c, 1.0 - 0.28 * uI) + vec3(0.025, 0.008, -0.02) * uI;
     graded = (graded - 0.5) * (1.0 - 0.14 * uI) + 0.5;
     c = mix(c, graded, skin);
   }
+  // Closed lids read a little darker than an open eye.
   c *= 1.0 - 0.18 * uBlink * (1.0 - skin);
   float a = smoothstep(0.0, 1.0, vEdge);
   o = vec4(clamp(c, 0.0, 1.0) * uFlicker * a, a);
@@ -503,4 +532,16 @@ void main() {
     o = vec4(vec3(1.0, 0.93, 0.85) * 0.07 * w * edge, 0.0);
   }
 }"""
+}
+
+/** The original drawn aging textures from assets/aging (wrinkles, spots, sag shading), straight alpha. */
+class AgingTextures(val wrinkles: Bitmap, val spots: Bitmap, val sag: Bitmap) {
+    companion object {
+        fun load(assets: android.content.res.AssetManager): AgingTextures {
+            fun b(n: String): Bitmap = assets.open("aging/$n").use {
+                android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inPremultiplied = false })!!
+            }
+            return AgingTextures(b("age_wrinkles.png"), b("age_spots.png"), b("age_sag_shading.png"))
+        }
+    }
 }

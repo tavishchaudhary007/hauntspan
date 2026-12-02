@@ -33,7 +33,8 @@ class LabCoreTest {
 
     @Test fun answerArrivingWhileIdlePlaysImmediately() {
         val p = planner()
-        p.userStopped(); p.ended()                                  // the filler ended before any answer
+        // Spec lab-call-stuck-filler LS-5: a second filler while still waiting, then the idle loop.
+        p.userStopped(); p.ended(); p.ended()                       // both fillers ended before any answer
         assertEquals(Clip.Idle("idle"), p.current)
         p.answer(0, "a0")
         assertEquals(Clip.Answer(0, "a0"), p.current)

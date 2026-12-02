@@ -69,7 +69,7 @@ class MicStream(private val onChunk: (ShortArray, Int) -> Unit, private val onSp
  * Plays PCM16 mono through AudioTrack and feeds the same buffers to [lipSync] as they are written
  * (FS-4.1, FS-5.3). [flush] drops queued audio when the user barges in.
  */
-class PcmPlayer(private val rate: Int, val lipSync: LipSync) {
+class PcmPlayer(private val rate: Int, val lipSync: LipSync, media: Boolean = false) {
     private val queue = LinkedBlockingQueue<ShortArray>()
     private val track: AudioTrack
     @Volatile private var running = true
@@ -81,7 +81,8 @@ class PcmPlayer(private val rate: Int, val lipSync: LipSync) {
     init {
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            // The lab call plays as media (spec real-call-fixes RC-1.2); the on-device call stays a voice call.
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(if (media) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(maxOf(min, rate / 10 * 2))   // about 100 ms, so the mouth stays close to the sound
             .setTransferMode(AudioTrack.MODE_STREAM)
@@ -105,10 +106,20 @@ class PcmPlayer(private val rate: Int, val lipSync: LipSync) {
         }, "future-self-player").apply { start() }
     }
 
-    fun enqueue(pcm: ShortArray) { queue.offer(pcm) }
+    fun enqueue(pcm: ShortArray) { enqueuedFrames += pcm.size; queue.offer(pcm) }
+
+    /** Frames handed to this player since the last [flush]: where the next chunk will sound on the clock. */
+    @Volatile var enqueuedFrames = 0L
+        private set
+
+    /** The playback clock in ms (frames actually played since the last flush), for word-timed captions. */
+    fun playedMs(): Long = runCatching { (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * 1000L / rate }.getOrDefault(0L)
+
+    fun enqueuedMs(): Long = enqueuedFrames * 1000L / rate
 
     fun flush() {
         queue.clear()
+        enqueuedFrames = 0
         runCatching { track.pause(); track.flush(); track.play() }
         lipSync.silence()
     }
@@ -126,7 +137,7 @@ class PcmPlayer(private val rate: Int, val lipSync: LipSync) {
  * Offline voice (FS-7.1): Android TextToSpeech renders the line to a WAV in the cache, which then plays
  * through a [PcmPlayer] so the same lip sync moves the mouth. Pitch about 0.85, rate about 0.9.
  */
-class OfflineVoice(context: Context, private val onReady: (Boolean) -> Unit) {
+class OfflineVoice(context: Context, private val media: Boolean = false, private val onReady: (Boolean) -> Unit) {
     private val cache = File(context.cacheDir, "future_self_tts.wav")
     private var ready = false
     private var player: PcmPlayer? = null
@@ -138,10 +149,23 @@ class OfflineVoice(context: Context, private val onReady: (Boolean) -> Unit) {
         onReady(ready)
     }
 
-    fun speak(text: String, onLipSync: (LipSync) -> Unit) {
+    fun speak(text: String, onLipSync: (LipSync) -> Unit) = speak(text, onLipSync) { }
+
+    /**
+     * Speaks [text]; [onWords] gets each word's time in the clip (spec future-self-live-captions LC-1.1) from the
+     * engine's onRangeStart frames, or the estimate when the engine gives none. Times follow [positionMs].
+     */
+    fun speak(text: String, onLipSync: (LipSync) -> Unit, onWords: (List<com.watchage.futureself.CaptionWord>) -> Unit) {
         if (!ready) return
+        val ranges = java.util.Collections.synchronizedList(ArrayList<Triple<Int, Int, Long>>())
+        var rangeRate = 0
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
+            override fun onBeginSynthesis(id: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) { rangeRate = sampleRateInHz }
+            override fun onRangeStart(id: String?, start: Int, end: Int, frame: Int) {
+                val r = if (rangeRate > 0) rangeRate else 22_050
+                ranges += Triple(start, end, frame * 1000L / r)
+            }
             @Deprecated("old API") override fun onError(id: String?) {}
             override fun onDone(id: String?) {
                 val (rate, pcm) = readWav(cache) ?: return
@@ -149,11 +173,18 @@ class OfflineVoice(context: Context, private val onReady: (Boolean) -> Unit) {
                 val ls = LipSync(sampleRate = rate)
                 lipSync = ls
                 onLipSync(ls)
-                player = PcmPlayer(rate, ls).also { it.enqueue(pcm) }
+                val dur = pcm.size * 1000L / rate
+                val words = if (ranges.isNotEmpty()) com.watchage.futureself.WordTimings.fromRanges(text, ranges.toList(), dur)
+                    else com.watchage.futureself.WordTimings.estimate(text, dur, envelope = com.watchage.futureself.WordTimings.envelope(pcm, rate))
+                player = PcmPlayer(rate, ls, media).also { it.enqueue(pcm) }
+                onWords(words)
             }
         })
         tts.synthesizeToFile(text, Bundle(), cache, "line")
     }
+
+    /** The current line's playback clock in ms. */
+    fun positionMs(): Long = player?.playedMs() ?: 0L
 
     /** Stops speaking now (hang-up stops audio before anything is released). */
     fun stop() { player?.flush(); runCatching { tts.stop() } }

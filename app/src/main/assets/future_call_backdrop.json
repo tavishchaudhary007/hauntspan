@@ -1,0 +1,8 @@
+{
+  "image_width": 768,
+  "image_height": 1376,
+  "seat_center_x": 0.749,
+  "seat_top_y": 0.772,
+  "seat_width": 0.26,
+  "note": "Pumpkin bottom sits on seat_top_y (top of hay bale), centred on seat_center_x."
+}

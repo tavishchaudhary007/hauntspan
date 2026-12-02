@@ -3,6 +3,8 @@ package com.watchage.ui.futureself
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.watchage.engine.AgeResult
 import com.watchage.futureself.EndReason
 import com.watchage.futureself.FutureSelfStore
@@ -22,6 +24,11 @@ import com.watchage.futureself.lab.ClipKey
 import com.watchage.futureself.lab.FallbackPolicy
 import com.watchage.futureself.lab.LabClient
 import com.watchage.futureself.lab.LabConstants
+import com.watchage.futureself.lab.LabAction
+import com.watchage.futureself.lab.LabLog
+import com.watchage.futureself.lab.LabRecovery
+import com.watchage.futureself.lab.EchoGuard
+import com.watchage.futureself.lab.SpeakStageException
 import com.watchage.futureself.lab.LabPlayer
 import com.watchage.futureself.lab.LabSentences
 import com.watchage.futureself.lab.LabStore
@@ -45,6 +52,9 @@ import java.io.File
 
 enum class LabStep { INTRO, CONSENT_LINE, SCRIPT, VIDEO, PHOTO, UPLOAD, BREWING, DONE, FAILED }
 
+/** Spec lab-call-stuck-filler LS-4: a re-setup during a call gives up after this long. */
+private const val RESETUP_MAX_MS = 8 * 60_000L
+
 data class LabUi(
     val step: LabStep = LabStep.INTRO,
     val name: String = "",
@@ -65,15 +75,24 @@ data class LabUi(
     val muted: Boolean = false,
     val speakerOn: Boolean = true,
     val cameraOn: Boolean = true,
-    val captionsOn: Boolean = true,
+    val captionsOn: Boolean = false,      // captions start off (user request)
     /** True while a turn is answered by candlelight (on-device face and voice). */
     val candlelight: Boolean = false,
     val notice: String? = null,
     /** The futures that rendered; with only one the switch pill hides (FSV2-8.1). */
     val available: List<Timeline> = Timeline.entries.toList(),
     /** Honest loading line from /lab/status (FSV2-5.2). */
-    val statusLine: String = ""
+    val statusLine: String = "",
+    /** Debug builds: the lab debug panel is open (spec lab-call-stuck-filler LS-6). */
+    val debugOpen: Boolean = false,
+    /** A complete take and a valid consent record are saved (spec future-self-reuse-recording); shows "Record again". */
+    val savedRecording: Boolean = false
 )
+
+/** RU-2.1: with a valid saved take the consent and recording screens are skipped and setup goes straight to the upload. */
+object SetupEntry {
+    fun firstStep(reusable: Boolean): LabStep = if (reusable) LabStep.UPLOAD else LabStep.CONSENT_LINE
+}
 
 /**
  * The realistic future-self flow (spec future-self-realistic FR-C): one-time setup with the lab, the
@@ -98,9 +117,24 @@ class LabController(
     private fun set(f: (LabUi) -> LabUi) { _ui.value = f(_ui.value) }
 
     init {
-        // A session from an earlier setup counts as set up (the lab may still be asleep).
-        scope.launch { if (hasSession()) set { it.copy(setupDone = true) } }
+        // A session from an earlier setup counts as set up (the lab may still be asleep). If the lab is awake and has
+        // forgotten it, ready() clears it so the reveal offers setup again.
+        scope.launch {
+            refreshSaved()
+            if (hasSession()) { set { it.copy(setupDone = true) }; ready() }
+        }
     }
+
+    /** The saved take (spec future-self-reuse-recording), in the folder the flow records into. */
+    private val saved get() = com.watchage.futureself.lab.SavedRecording(work)
+
+    /** Spec lab-call-phone-cache: the phone's cache of what the lab built. */
+    private val cacheSync by lazy { com.watchage.futureself.lab.LabCacheSync(context, lab) }
+
+    /** RU-2.2, off the main thread. */
+    suspend fun canReuse(): Boolean = withContext(Dispatchers.IO) { saved.valid() }
+
+    private suspend fun refreshSaved() { val ok = canReuse(); set { it.copy(savedRecording = ok) } }
 
     private val work get() = LabStore.work(context)
     private val cache get() = LabStore.cache(context)
@@ -115,14 +149,37 @@ class LabController(
     /** Lab configured, a finished session saved, and the lab answering. Off the main thread. */
     suspend fun ready(): Boolean = withContext(Dispatchers.IO) {
         val s = LabStore.session(context) ?: return@withContext false
-        lab.configured && lab.healthy() && (lab.status(s)?.done == true)
+        if (!lab.configured || !lab.healthy()) return@withContext false
+        if (lab.status(s)?.done == true) return@withContext true
+        // The lab is awake but no longer has this session (a new Colab run, or the 2 h wipe): forget it, so the
+        // reveal offers "Make it real (lab)" again and the voice clone and ageing run once more.
+        if (lab.gone(s)) {
+            LabStore.setSession(context, null)
+            cache.clear()
+            set { it.copy(setupDone = false) }
+        }
+        false
     }
 
     suspend fun hasSession(): Boolean = LabStore.session(context) != null
 
     // ---------------------------------------------------------------- setup (FR-C.1)
 
-    fun begin() = set { it.copy(step = LabStep.CONSENT_LINE, message = null) }
+    /** Setup: straight to the upload with a valid saved take (RU-2.1), else the consent screen as before. */
+    fun begin() {
+        set { it.copy(message = null) }
+        scope.launch {
+            val reuse = canReuse()
+            set { it.copy(savedRecording = reuse) }
+            if (SetupEntry.firstStep(reuse) == LabStep.UPLOAD) upload(newTake = false)
+            else set { it.copy(step = LabStep.CONSENT_LINE, message = null) }
+        }
+    }
+
+    /** RU-3.2 "Record again": the consent record goes now, then the consent screen; the new take replaces the files. */
+    fun recordAgain() {
+        scope.launch(Dispatchers.IO) { saved.forget(); com.watchage.futureself.lab.LabCacheSync.wipe(context); set { it.copy(savedRecording = false, step = LabStep.CONSENT_LINE, message = null) } }
+    }
     fun setName(n: String) = set { it.copy(name = n.take(40)) }
 
     fun startRecording(consent: Boolean) {
@@ -171,20 +228,31 @@ class LabController(
         upload()
     }
 
-    fun upload() {
+    fun upload(newTake: Boolean = true) {
         val lk = looks(); val age = chronological() ?: return
         if (lk.isEmpty()) return
         set { it.copy(step = LabStep.UPLOAD, progress = 0.0, message = null) }
+        val setupStarted = SystemClock.elapsedRealtime()
         scope.launch(Dispatchers.IO) {
+            // RU-1.2: a complete new take gets its consent record before it leaves the phone (a retry of the same take,
+            // or a reused take, keeps the record it already has).
+            if (newTake && !saved.valid()) runCatching {
+                val name = _ui.value.name
+                saved.save(name, LabConstants.consentLine(name), System.currentTimeMillis())
+            }
             // The lab ages each face to its looks age (the number on the caption and the pumpkin).
             val declining = lk.values.firstOrNull { it.declining }?.timeline?.id ?: Timeline.AS_IS.id
             val up = LabUpload(photoFile, videoFile, consentFile,
                 LabConstants.TIMELINES.associateWith { id -> lk.getValue(Timeline.entries.first { it.id == id }).looksAge.coerceIn(10.0, 110.0) },
                 age.coerceIn(10.0, 110.0), declining)
             val session = runCatching {
-                retrying(sleep = { delay(it) }) { lab.setup(up) { p -> set { s -> s.copy(progress = p) } } }
+                // Spec lab-call-phone-cache: open from the phone's cache and build only what is missing.
+                cacheSync.open(up)
             }.getOrElse { e ->
-                val msg = if (e is com.watchage.futureself.lab.UnderAgeException) LabConstants.UNDER_18
+                val under18 = e is com.watchage.futureself.lab.UnderAgeException
+                // RU-4.1: a refused face is never kept or reused.
+                if (under18) { saved.delete(); set { s -> s.copy(savedRecording = false) } }
+                val msg = if (under18) LabConstants.UNDER_18
                     else LivePrompts.TOKEN_FAILED.replace("operator", "lab")
                 set { s -> s.copy(step = LabStep.FAILED, message = msg) }
                 return@launch
@@ -192,16 +260,18 @@ class LabController(
             LabStore.setSession(context, session)
             set { it.copy(step = LabStep.BREWING, progress = 0.0, stage = "queued") }
             while (isActive) {
-                val st = lab.status(session)
+                val built = lab.buildStatus(session)
+                val st = built?.status
                 if (st == null) { delay(3000); continue }
                 val line = lab.progress(session)?.line ?: ""
                 set { it.copy(progress = st.progress, stage = st.stage, statusLine = line) }
                 if (st.error != null) { set { it.copy(step = LabStep.FAILED, message = "The brew boiled over at ${st.error}. Try again.") }; return@launch }
                 if (st.done) {
+                    cacheSync.storeBuilt(built.items)
+                    LabLog.i("cache", "session ready in ${(SystemClock.elapsedRealtime() - setupStarted) / 1000} s")
                     st.clips.forEach { (tl, m) -> m.forEach { (name, url) -> runCatching { cache.put("${name}_$tl", lab.download(url)) } } }
-                    // Raw recordings are no longer needed on the phone either.
-                    listOf(consentFile, voiceFile, videoFile).forEach { it.delete() }
-                    set { it.copy(step = LabStep.DONE, setupDone = true) }
+                    // RU-1.1: the take stays on the phone (app-private) for the next setup, until "Delete my face and voice".
+                    set { it.copy(step = LabStep.DONE, setupDone = true, savedRecording = saved.valid()) }
                     prerenderChips(session)
                     return@launch
                 }
@@ -238,6 +308,8 @@ class LabController(
     fun deleteAll(after: () -> Unit) = scope.launch(Dispatchers.IO) {
         endCall()
         LabStore.deleteAll(context, lab)
+        // Spec lab-call-phone-cache PC-9: the whole phone cache goes too.
+        com.watchage.futureself.lab.LabCacheSync.wipe(context)
         FutureSelfStore.delete(context)
         set { LabUi() }
         withContext(Dispatchers.Main) { after() }
@@ -253,6 +325,38 @@ class LabController(
     /** The speaking future's player. */
     val player: LabPlayer? get() = players[_ui.value.timeline]
     fun playerFor(t: Timeline): LabPlayer? = players[t]
+
+    /** Word-timed captions (spec future-self-live-captions): the clip being shown, on that clip's position. */
+    val captionTrack = com.watchage.futureself.CaptionTrack()
+    private var captionUrl: String? = null
+    private var voiceClock = false
+    private val wordsByClip = HashMap<String, List<com.watchage.futureself.CaptionWord>>()
+
+    /** Read once per frame on the main thread by the captions view. Loads a clip's words when it starts. */
+    fun captionClock(): Long {
+        if (voiceClock) return voice?.positionMs() ?: 0L
+        val p = player ?: return 0L
+        val url = p.clipUrl()
+        if (url != captionUrl) {
+            val words = url?.let { wordsFor(it, p.durationMs()) }
+            if (url == null || words != null) { captionUrl = url; captionTrack.set(words.orEmpty()) }
+        }
+        return p.positionMs()
+    }
+
+    /** The clip's words: the lab's Whisper times aligned to the script, else the estimate over the clip. Null until the duration is known. */
+    private fun wordsFor(url: String, durationMs: Long): List<com.watchage.futureself.CaptionWord>? {
+        wordsByClip[url]?.let { return it }
+        val side = File("$url.captions.json")
+        if (!side.isFile) return emptyList<com.watchage.futureself.CaptionWord>().also { wordsByClip[url] = it }   // idle loop or filler: no words
+        if (durationMs <= 0) return null
+        val o = runCatching { com.google.gson.JsonParser.parseString(side.readText()).asJsonObject }.getOrNull() ?: return emptyList()
+        val text = o.get("text")?.asString.orEmpty()
+        val whisper = o.get("words")?.takeIf { it.isJsonArray }?.let { com.watchage.futureself.WordTimings.parseCaptionsJson(it.toString()) }.orEmpty()
+        val words = if (whisper.isNotEmpty()) com.watchage.futureself.WordTimings.align(text, whisper, durationMs) else com.watchage.futureself.WordTimings.estimate(text, durationMs)
+        wordsByClip[url] = words
+        return words
+    }
     private var fade: Job? = null
     private var mic: MicStream? = null
     private var voice: OfflineVoice? = null
@@ -268,20 +372,44 @@ class LabController(
 
     /** Starts the realistic call on the main thread. */
     /** The person's box from the idle loop's matte, as shares (0..1) of the picture (FSV2-11.4). */
-    @Volatile var personBox: com.watchage.futureself.Box? = null; private set
+    /** Compose state, so the call re-fits the person once the box is known (RC-2.2). */
+    var personBox: com.watchage.futureself.Box? by androidx.compose.runtime.mutableStateOf(null); private set
+    /** The lab video's picture height in px (for the upscaling cap, RC-2 user update). */
+    var sourceHeight: Float by androidx.compose.runtime.mutableStateOf(1280f); private set
+
+    /**
+     * RR-3.1: the person's Lab mean and sd (matte above 0.5) from the same first frames, once per call. Compose state,
+     * held in [RealCallStats] so the call screen reads it without a new parameter.
+     */
+    var personStats: com.watchage.futureself.LabStats?
+        get() = RealCallStats.person
+        private set(v) { RealCallStats.person = v }
 
     private fun matteBox(f: File): com.watchage.futureself.Box? = runCatching {
         val r = android.media.MediaMetadataRetriever()
+        val acc = com.watchage.futureself.LabStats.Accumulator()
         try {
             r.setDataSource(f.path)
-            val frame = r.getFrameAtTime(500_000) ?: return@runCatching null
-            val half = frame.width / 2
-            val step = 8
-            val w = half / step; val h = frame.height / step
-            val a = FloatArray(w * h) { i -> (frame.getPixel(half + (i % w) * step, (i / w) * step) shr 16 and 255) / 255f }
-            frame.recycle()
-            val b = com.watchage.futureself.PackedAlpha.personBox(a, w, h) ?: return@runCatching null
-            com.watchage.futureself.Box(b.left / w, b.top / h, b.right / w, b.bottom / h)
+            // RC-2.2: the union of the person's box over the first second, so a nod or a lean is never cut.
+            var u: com.watchage.futureself.Box? = null
+            for (t in longArrayOf(200_000, 600_000, 1_000_000)) {
+                val frame = r.getFrameAtTime(t) ?: continue
+                val half = frame.width / 2
+                sourceHeight = frame.height.toFloat()
+                val step = 8
+                val w = half / step; val h = frame.height / step
+                val a = FloatArray(w * h) { i -> (frame.getPixel(half + (i % w) * step, (i / w) * step) shr 16 and 255) / 255f }
+                for (i in a.indices) if (a[i] > 0.5f) {
+                    val p = frame.getPixel((i % w) * step, (i / w) * step)
+                    acc.add((p shr 16 and 255) / 255f, (p shr 8 and 255) / 255f, (p and 255) / 255f)
+                }
+                frame.recycle()
+                val b = com.watchage.futureself.PackedAlpha.personBox(a, w, h) ?: continue
+                val n = com.watchage.futureself.Box(b.left / w, b.top / h, b.right / w, b.bottom / h)
+                u = u?.let { o -> com.watchage.futureself.Box(minOf(o.left, n.left), minOf(o.top, n.top), maxOf(o.right, n.right), maxOf(o.bottom, n.bottom)) } ?: n
+            }
+            personStats = acc.stats()
+            u
         } finally { r.release() }
     }.getOrNull()
 
@@ -309,11 +437,14 @@ class LabController(
             for (t in ready) {
                 val plan = PlaybackPlanner(idle(t), fillers(t))
                 planners[t] = plan
-                players[t] = LabPlayer(context, plan).also { it.player.volume = if (t == start) 1f else 0f }
+                players[t] = LabPlayer(context, plan).also { it.player.volume = if (t == start) 1f else 0f; watch(it) }
             }
-            voice = OfflineVoice(context) { }
+            requestFocus()
+            voice = OfflineVoice(context, media = true) { }
             // Audio token: gemini-3.8-live refuses TEXT output; the reply comes from its transcript.
+            LabLog.i("worker", "live token requested")
             val token = withContext(Dispatchers.IO) { ghost.liveToken() }
+            LabLog.i("worker", if (token == null) "live token FAILED (see GhostDoctorClient warning)" else "live token received (masked)")
             if (token == null) {
                 // Demo mode keeps the call: the faces idle and the chips play their saved answers.
                 if (demo) { set { it.copy(callState = LiveState.LIVE, notice = "Demo call: tap a question.") }; startDemoTimer(); return@launch }
@@ -323,11 +454,29 @@ class LabController(
             s.other = all.entries.firstOrNull { it.key != start && it.key in ready }?.value
             session = s
             s.start()
-            mic = MicStream(onChunk = { b, n -> s.sendAudio(b, n) }, onSpeaking = { speaking -> scope.launch { onSpeaking(speaking) } }).also { it.start() }
+            // LS-2: the mic goes through the echo guard, so the speaker's own filler never counts as the user talking.
+            mic = MicStream(onChunk = { b, n -> micChunk(s, b, n) }, onSpeaking = { }).also { it.start() }
             timer = scope.launch {
                 while (isActive) { val now = SystemClock.elapsedRealtime(); s.tick(now); set { it.copy(elapsedMs = s.elapsed(now)) }; delay(500) }
             }
         }
+    }
+
+    private val echo = EchoGuard()
+    private val silence = ShortArray(8192)
+
+    /** On the mic thread: level -> speaking edges through [echo]; Gemini hears silence instead of the speaker's echo. */
+    private fun micChunk(s: LiveSession, b: ShortArray, n: Int) {
+        var sum = 0.0
+        for (i in 0 until n) { val v = b[i] / 32768.0; sum += v * v }
+        val now = SystemClock.elapsedRealtime()
+        echo.level(kotlin.math.sqrt(sum / n.coerceAtLeast(1)).toFloat(), now)?.let { speaking -> scope.launch { onSpeaking(speaking) } }
+        if (echo.pass(now) || n > silence.size) s.sendAudio(b, n) else s.sendAudio(silence, n)
+    }
+
+    /** The player says what it shows: anything but the idle loop has sound (filler, answer). */
+    private fun watch(p: LabPlayer) {
+        p.onClip = { c -> if (p === player) { echo.playback(c !is Clip.Idle, SystemClock.elapsedRealtime()); if (c is Clip.Filler) LabLog.i("player", "filler (${planner?.fillersSinceAnswer ?: 0} of ${PlaybackPlanner.MAX_FILLERS})") else if (c is Clip.Answer) LabLog.i("player", "answer clip ${c.index} playing") } }
     }
 
     /** User voice edges: barge-in while answering; after a short quiet, the filler starts at once. */
@@ -351,7 +500,9 @@ class LabController(
         override fun onText(text: String) { synchronized(reply) { reply.append(text) } }
         override fun onTurnComplete() {
             val text = synchronized(reply) { reply.toString().also { reply.setLength(0) } }.trim()
+            LabLog.i("gemini", "reply received, ${text.length} chars")
             if (text.isNotEmpty()) scope.launch { answer(text) }
+            else scope.launch { emptyScript() }
         }
         override fun onEnded(reason: EndReason) {
             set { it.copy(callState = LiveState.ENDED, notice = if (reason == EndReason.DROPPED) LivePrompts.NO_NETWORK else it.notice) }
@@ -366,34 +517,157 @@ class LabController(
         set { it.copy(captions = captions.toList()) }
     }
 
-    /** One reply: sentences to the lab, clips queued as they arrive; candlelight after 20 s. */
+    /**
+     * One reply (spec lab-call-stuck-filler): sentences to the lab, clips queued as they arrive. A failure is retried
+     * once ("The line is weak. Trying again..."); a forgotten session is set up again from the saved recording first;
+     * after that the on-device call takes over with the same question. The filler never loops (PlaybackPlanner).
+     */
     private fun answer(text: String) {
         val plan = planner ?: return; val sid = labSession ?: return
         caption(false, text)
         val myTurn = ++turn
+        LabLog.turn()
+        LabLog.i("turn", "script ${text.length} chars, ${LabSentences.split(text).take(4).size} sentences")
         if (!plan.isAnswering) plan.userStopped()?.let { player?.show(it) }
         val sentences = LabSentences.split(text).take(4)
-        val started = SystemClock.elapsedRealtime()
-        var first = false
         val tl = _ui.value.timeline
-        scope.launch {
-            delay(LabConstants.SENTENCE_FALLBACK_MS + 50)
-            if (myTurn == turn && FallbackPolicy.forTurn(FallbackPolicy.Mode.LAB, SystemClock.elapsedRealtime() - started, first) == FallbackPolicy.Mode.CANDLELIGHT) candlelight(text)
-        }
+        val question = synchronized(captions) { captions.lastOrNull { it.fromUser }?.text }
+        val turnStart = SystemClock.elapsedRealtime()
         scope.launch(Dispatchers.IO) {
-            runCatching {
-                lab.speak(sid, tl.id, sentences) { line ->
-                    val u = line.url ?: return@speak
-                    val f = cache.get(ClipKey.of(sid, tl.id, line.text)) ?: cache.put(ClipKey.of(sid, tl.id, line.text), lab.download(u))
-                    scope.launch {
-                        if (myTurn != turn || _ui.value.candlelight) return@launch
-                        first = true
-                        plan.answer(line.index, f.path); player?.queued()
+            var session = sid
+            var retries = 0
+            while (true) {
+                if (myTurn != turn) return@launch
+                var got = 0
+                val r = runCatching {
+                    lab.speak(session, tl.id, sentences) { line ->
+                        if (line.error != null && line.url == null) throw SpeakStageException(line.error.substringBefore(':'), line.error.substringAfter(": "))
+                        val u = line.url ?: return@speak
+                        val t0 = SystemClock.elapsedRealtime()
+                        val f = cache.get(ClipKey.of(session, tl.id, line.text)) ?: cache.put(ClipKey.of(session, tl.id, line.text), lab.download(u))
+                        LabLog.i("download", "sentence ${line.index}: ${f.length()} bytes in ${SystemClock.elapsedRealtime() - t0} ms")
+                        // The clip's script and word times travel with it (the demo copies them too).
+                        runCatching { File(f.path + ".captions.json").writeText(com.google.gson.JsonObject().apply {
+                            addProperty("text", line.text)
+                            line.words?.let { add("words", com.google.gson.JsonParser.parseString(it)) }
+                        }.toString()) }
+                        got++
+                        if (got == 1) LabLog.i("timing", "first sentence ready after ${SystemClock.elapsedRealtime() - turnStart} ms")
+                        scope.launch {
+                            if (myTurn != turn) return@launch
+                            plan.answer(line.index, f.path); player?.queued()
+                            if (_ui.value.notice == LabRecovery.WEAK_LINE || _ui.value.notice == LabRecovery.RESETTING) set { it.copy(notice = null) }
+                            LabLog.i("player", "sentence ${line.index} handed to the player")
+                        }
                     }
                 }
+                if (got > 0) {
+                    val total = SystemClock.elapsedRealtime() - turnStart
+                    LabLog.i("timing", "$got of ${sentences.size} sentences in $total ms, average ${total / got} ms per line")
+                    // Some or all of the answer arrived: play what came (a retry would repeat it).
+                    r.exceptionOrNull()?.let { LabLog.i("turn", "stopped after $got sentences: ${it.javaClass.simpleName}") }
+                    scope.launch { if (myTurn == turn) plan.answerComplete() }
+                    return@launch
+                }
+                val failure = LabRecovery.classify(r.exceptionOrNull() ?: SpeakStageException("unknown", "no clip"))
+                val action = LabRecovery.next(failure, retries, canResetup = saved.valid())
+                LabLog.i("turn", "failure $failure -> $action")
+                when (action) {
+                    LabAction.RETRY -> {
+                        retries++
+                        set { it.copy(notice = LabRecovery.WEAK_LINE) }
+                    }
+                    LabAction.RESETUP_THEN_RETRY -> {
+                        retries++
+                        set { it.copy(notice = LabRecovery.RESETTING) }
+                        session = resetup() ?: run { labUnavailable(myTurn, question ?: text); return@launch }
+                    }
+                    LabAction.FALLBACK_TO_DEVICE, LabAction.ERROR_STATE -> { labUnavailable(myTurn, question ?: text); return@launch }
+                }
             }
-            scope.launch { if (myTurn == turn) plan.answerComplete() }
         }
+    }
+
+    /** LS-5: an empty script from Gemini is an error state: no lab call, the filler stops, the user can ask again. */
+    private fun emptyScript() {
+        val plan = planner ?: return
+        if (!plan.isAnswering) return
+        LabLog.i("gemini", "empty script: error state")
+        turn++
+        player?.show(plan.cancel())
+        plan.resetFillers()
+        set { it.copy(notice = LabRecovery.EMPTY_SCRIPT) }
+    }
+
+    /** Called with the user's question when the lab path ends (LS-5); the view model switches to the on-device call. */
+    var onLabUnavailable: (String) -> Unit = {}
+
+    private fun labUnavailable(myTurn: Int, question: String) {
+        if (myTurn != turn) return
+        LabLog.i("turn", "lab unavailable: switching to the on-device call")
+        scope.launch(Dispatchers.Main) { onLabUnavailable(question) }
+    }
+
+    /** LS-4: the lab forgot the session: set it up again from the saved take; the new session id, or null. */
+    private suspend fun resetup(): String? = withContext(Dispatchers.IO) {
+        val lk = looks(); val age = chronological() ?: return@withContext null
+        if (lk.isEmpty() || !saved.valid()) return@withContext null
+        LabLog.i("setup", "re-setup from the saved recording")
+        val declining = lk.values.firstOrNull { it.declining }?.timeline?.id ?: Timeline.AS_IS.id
+        val up = LabUpload(photoFile, videoFile, consentFile,
+            LabConstants.TIMELINES.associateWith { id -> lk.getValue(Timeline.entries.first { it.id == id }).looksAge.coerceIn(10.0, 110.0) },
+            age.coerceIn(10.0, 110.0), declining)
+        val sid = runCatching { cacheSync.open(up) }.getOrElse { e ->
+            LabLog.i("setup", "re-setup refused: ${e.javaClass.simpleName}")
+            if (e is com.watchage.futureself.lab.UnderAgeException) saved.delete()
+            return@withContext null
+        }
+        LabStore.setSession(context, sid)
+        val t0 = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - t0 < RESETUP_MAX_MS) {
+            val built = lab.buildStatus(sid)
+            val st = built?.status
+            if (st?.error != null) { LabLog.i("setup", "re-setup failed at ${st.error}"); return@withContext null }
+            if (st?.done == true) {
+                cacheSync.storeBuilt(built.items)
+                st.clips.forEach { (tl, m) -> m.forEach { (name, url) -> runCatching { cache.put("${name}_$tl", lab.download(url)) } } }
+                labSession = sid
+                LabLog.i("setup", "re-setup done in ${(SystemClock.elapsedRealtime() - t0) / 1000} s")
+                return@withContext sid
+            }
+            delay(3000)
+        }
+        LabLog.i("setup", "re-setup took too long")
+        null
+    }
+
+    // ---------------------------------------------------------------- debug panel (LS-6)
+
+    fun toggleDebug() = set { it.copy(debugOpen = !it.debugOpen) }
+
+    /** "Test lab": /health, then one short /speak ("Hello.") and its download, each stage reported. */
+    suspend fun testLab(): List<String> = withContext(Dispatchers.IO) {
+        val out = ArrayList<String>()
+        out += "lab configured: ${lab.configured}"
+        val t0 = SystemClock.elapsedRealtime()
+        val healthy = lab.healthy()
+        out += "health: ${if (healthy) "ok" else "FAILED"} (${SystemClock.elapsedRealtime() - t0} ms)"
+        val sid = LabStore.session(context)
+        if (sid == null) { out += "session: none saved"; return@withContext out }
+        val st = lab.status(sid)
+        out += "session ${sid.take(6)}\u2026: " + when { st == null && lab.gone(sid) -> "unknown to the lab (404)"; st == null -> "no answer"; st.done -> "ready"; else -> "stage ${st.stage}" }
+        if (st?.done != true) return@withContext out
+        val t1 = SystemClock.elapsedRealtime()
+        runCatching {
+            var n = 0
+            lab.speak(sid, _ui.value.timeline.id, listOf("Hello.")) { line ->
+                n++
+                out += "speak line ${line.index}: " + (line.error?.let { "error $it" } ?: "clip ${if (line.url != null) "yes" else "none"}") + " (${SystemClock.elapsedRealtime() - t1} ms)"
+                line.url?.let { u -> val b = lab.download(u); out += "download: ${b.size} bytes" }
+            }
+            if (n == 0) out += "speak: no lines"
+        }.onFailure { e -> out += "speak FAILED: ${e.javaClass.simpleName} ${LabLog.mask(e.message ?: "").take(120)}" }
+        out
     }
 
     /** FR-C.6: this turn by candlelight: the on-device face speaks the reply with the phone's voice. */
@@ -401,10 +675,13 @@ class LabController(
         val plan = planner ?: return
         player?.show(plan.cancel())
         set { it.copy(candlelight = true, notice = LabConstants.CANDLELIGHT) }
-        voice?.speak(text) { ls -> renderer()?.lipSync = ls }
+        voice?.speak(text, { ls -> renderer()?.lipSync = ls }) { words ->
+            captionTrack.set(words); voiceClock = true
+        }
         scope.launch {
             delay((1500 + text.length * 65L).coerceAtMost(20_000))
             set { it.copy(candlelight = false) }
+            voiceClock = false; captionUrl = null
         }
     }
 
@@ -417,6 +694,8 @@ class LabController(
             if (sentences.isNotEmpty() && files.all { it != null }) {
                 turn++
                 caption(true, text); caption(false, sentences.joinToString(" "))
+                // Prerendered clips carry no words from the lab: give each its script for the estimate.
+                sentences.zip(files).forEach { (s, f) -> val side = File(f!!.path + ".captions.json"); if (!side.isFile) runCatching { side.writeText(com.google.gson.JsonObject().apply { addProperty("text", s) }.toString()) } }
                 plan.playNow(files.map { it!!.path })?.let { player?.show(it) }
                 return
             }
@@ -448,7 +727,9 @@ class LabController(
                 delay(com.watchage.futureself.AgingConstants.CROSSFADE_MS / steps)
             }
             oldPlan?.let { p -> old?.show(p.cancel()) }
-            old?.player?.volume = 0f
+            // RC-1.4: whatever happened mid-fade, exactly the new future is heard now.
+            val v = com.watchage.futureself.LabVolumes.of(players.keys, to)
+            players.forEach { (t, p) -> p.player.volume = v[t] ?: 0f }
         }
         renderer()?.setLook(look.intensity.toFloat(), instant = false)
         session?.switchTimeline(look)
@@ -457,7 +738,16 @@ class LabController(
     fun toggleMute() { val m = !_ui.value.muted; session?.setMute(m); set { it.copy(muted = m) } }
     fun toggleCamera() = set { it.copy(cameraOn = !it.cameraOn) }
     fun toggleCaptions() = set { it.copy(captionsOn = !it.captionsOn) }
-    fun toggleSpeaker(route: (Boolean) -> Unit) { val on = !_ui.value.speakerOn; route(on); set { it.copy(speakerOn = on) } }
+    /**
+     * Speaker on: plain media, normal routing (speaker or headphones). Speaker off (user update): the voice-call stream,
+     * so the voice comes from the earpiece like a phone call. [route] sets the phone's call routing to match.
+     */
+    fun toggleSpeaker(route: (Boolean) -> Unit) {
+        val on = !_ui.value.speakerOn
+        route(on)
+        players.values.forEach { runCatching { it.earpiece(!on) } }
+        set { it.copy(speakerOn = on) }
+    }
 
     fun endCall() {
         session?.end(EndReason.USER); session = null
@@ -470,6 +760,37 @@ class LabController(
         players.clear(); planners.clear()
         scope.launch(Dispatchers.Main) { toRelease.forEach { runCatching { it.release() } } }
         voice?.release(); voice = null
+        abandonFocus()
         set { it.copy(calling = false, callState = null, candlelight = false) }
     }
+
+    /** RC-1.3: one media focus request for the whole call (the players do not ask on their own). */
+    private var focus: android.media.AudioFocusRequest? = null
+
+    private fun requestFocus() {
+        val am = context.getSystemService(android.media.AudioManager::class.java) ?: return
+        val r = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener { }
+            .build()
+        focus = r
+        runCatching { am.requestAudioFocus(r) }
+    }
+
+    private fun abandonFocus() {
+        val r = focus ?: return; focus = null
+        runCatching { context.getSystemService(android.media.AudioManager::class.java)?.abandonAudioFocusRequest(r) }
+    }
+
+    /** RC-1.6: true when the stream the call is using (media, or the voice call on the earpiece) is all the way down. */
+    fun mediaVolumeZero(): Boolean = runCatching {
+        val stream = if (_ui.value.speakerOn) android.media.AudioManager.STREAM_MUSIC else android.media.AudioManager.STREAM_VOICE_CALL
+        context.getSystemService(android.media.AudioManager::class.java)?.getStreamVolume(stream) == 0
+    }.getOrDefault(false)
+}
+
+/** Compose state shared by [LabController] (writer) and the real call screen (reader), RR-3.1. Null until the stats are read. */
+object RealCallStats {
+    var person: com.watchage.futureself.LabStats? by androidx.compose.runtime.mutableStateOf(null)
 }

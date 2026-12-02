@@ -28,6 +28,16 @@ import com.watchage.ui.components.rayBackdrop
 import com.watchage.ui.portrait.PortraitSettings
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
+import com.watchage.dataStore
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+/** Same key as PulseStore's haptic tick setting. */
+private val PULSE_HAPTICS = booleanPreferencesKey("pulse_haptics")
 
 private val SOURCES = listOf(
     "Kodama 2009, JAMA: fitness and mortality",
@@ -46,6 +56,12 @@ private val SOURCES = listOf(
 
 /** The Fonts line of the credits. */
 const val FONT_CREDITS = "Metal Mania by Open Window (SIL OFL 1.1). Special Elite by Astigmatic (Apache 2.0)."
+
+/** AI art disclosure (spec collage-monster-backdrop CB-12). */
+const val AI_ART_CREDIT = "Trends background collage generated with AI. Future Self call backdrop generated with AI."
+
+/** AI voice disclosure (spec real-call-realism RR-4). */
+const val AI_VOICE_CREDIT = "Future Self voice is your own voice, cloned and aged with AI."
 
 /** Third-party pieces shipped in the app, with their licences. */
 private val LICENCES = listOf(
@@ -99,7 +115,31 @@ fun AboutScreen(controls: AppControls, onOpenProbe: () -> Unit = {}) {
             SettingRow("Sensor probe", "Raw readings and a JSON export, for checking the data.") {
                 TextButton(onClick = onOpenProbe) { Text("Open", color = Premium.Lamp) }
             }
+            // Heart in a Jar's haptic tick (HJ-7.2), moved here from its screen. Same stored setting.
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val pulseHaptics by androidx.compose.runtime.remember {
+                context.dataStore.data.map { it[PULSE_HAPTICS] ?: true }
+            }.collectAsState(initial = true)
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            SettingRow("Heart in a Jar haptics", "A haptic tick on each beat while it measures.") {
+                Switch(
+                    checked = pulseHaptics,
+                    onCheckedChange = { on -> scope.launch { context.dataStore.edit { it[PULSE_HAPTICS] = on } } },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Premium.Void,
+                        checkedTrackColor = Premium.Lamp,
+                        uncheckedThumbColor = Premium.TextSecondary,
+                        uncheckedTrackColor = Premium.CardEdge
+                    )
+                )
+            }
             SettingRow("Version", controls.versionName.ifEmpty { "\u2014" }) {}
+        }
+
+        GlassCard(Modifier.fillMaxWidth()) {
+            Text("GHOST DOCTOR", style = PremiumType.Section)
+            Spacer(Modifier.height(4.dp))
+            com.watchage.ui.chat.ChatSettings()
         }
 
         PortraitSettings()
@@ -158,6 +198,8 @@ fun AboutScreen(controls: AppControls, onOpenProbe: () -> Unit = {}) {
             // Fonts credit (spec spooky-typography); licence files are in third_party/fonts.
             Text("Fonts", style = PremiumType.Body.copy(color = Premium.TextPrimary))
             Text(FONT_CREDITS, style = PremiumType.Small)
+        Text(AI_ART_CREDIT, style = PremiumType.Small)
+        Text(AI_VOICE_CREDIT, style = PremiumType.Small)
         }
     }
 }

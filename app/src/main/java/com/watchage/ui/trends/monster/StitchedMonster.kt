@@ -1,5 +1,15 @@
 package com.watchage.ui.trends.monster
 
+import androidx.compose.runtime.mutableFloatStateOf
+
+import androidx.compose.ui.layout.positionInWindow
+
+import androidx.compose.ui.layout.onGloballyPositioned
+
+import androidx.compose.ui.draw.drawBehind
+
+import androidx.compose.ui.draw.clipToBounds
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,6 +31,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -70,6 +81,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.layout
@@ -94,7 +107,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.watchage.BuildConfig
 import com.watchage.R
 import com.watchage.ui.breakdown.BreakdownViewModel
-import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.HauntedCard
 import com.watchage.ui.theme.LabNotes
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
@@ -107,6 +120,17 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+internal const val MONSTER_FLOOR_PAD = 0.07f
+
+/** Decoded monster art kept for the process, so coming back to Trends draws at once. */
+internal object MonsterCache {
+    @Volatile var layers: MonsterLayers? = null
+    @Volatile var backdrop: ImageBitmap? = null
+}
+
+/** True when the monster and its collage are already decoded (the page can show at once). */
+fun monsterArtCached(): Boolean = MonsterCache.layers != null && MonsterCache.backdrop != null
+
 /** Caption under the monster (SM-6.3). */
 const val MONSTER_CAPTION = "Each part is a habit. Grey means it's ageing you."
 
@@ -114,8 +138,18 @@ const val MONSTER_CAPTION = "Each part is a habit. Grey means it's ageing you."
  * The Stitched Monster at the top of Trends (spec stitched-monster v3). Reads the same age result,
  * values and real age as Breakdown, so the numbers match its cards.
  */
+/**
+ * The Stitched Monster at the top of Trends. The collage is drawn behind the whole block, from the top of the
+ * screen, scaled so its painted shadow sits on the monster's boots. The monster and its text keep their old place.
+ */
 @Composable
-fun StitchedMonsterSection(onOpenMetric: (String) -> Unit, viewModel: BreakdownViewModel = hiltViewModel()) {
+fun StitchedMonsterSection(
+    onOpenMetric: (String) -> Unit,
+    header: @Composable () -> Unit = {},
+    /** Called once the monster and its collage are ready to draw. */
+    onReady: () -> Unit = {},
+    viewModel: BreakdownViewModel = hiltViewModel()
+) {
     val ui by viewModel.ui.collectAsState()
     // Heart in a Jar fallback (spec heart-in-a-jar HJ-5.4): only outside demo mode.
     val context = LocalContext.current
@@ -127,7 +161,50 @@ fun StitchedMonsterSection(onOpenMetric: (String) -> Unit, viewModel: BreakdownV
     val readings = remember(ui.result, ui.snapshots, ui.age, cameraBpm) {
         MonsterModel.withCameraHeart(MonsterModel.readings(ui.result, ui.snapshots, ui.age), cameraBpm)
     }
-    StitchedMonster(readings, onOpenMetric, still = rememberMonsterStill())
+    var wrapY by remember { mutableFloatStateOf(0f) }
+    var wrapX by remember { mutableFloatStateOf(0f) }
+    var ground by remember { mutableFloatStateOf(-1f) }
+    var feetX by remember { mutableFloatStateOf(0f) }
+    val bg by produceState(MonsterCache.backdrop) {
+        if (value == null) value = withContext(Dispatchers.IO) { BitmapFactory.decodeResource(context.resources, R.drawable.monster_bg_collage)?.asImageBitmap() }.also { MonsterCache.backdrop = it }
+    }
+    var monsterReady by remember { mutableStateOf(false) }
+    // The page waits for both the monster and its collage (user request).
+    LaunchedEffect(monsterReady, bg != null) { if (monsterReady && bg != null) onReady() }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .onGloballyPositioned { val p = it.positionInWindow(); wrapY = p.y; wrapX = p.x }
+            .drawBehind {
+                val img = bg
+                drawRect(Color(0xFF2A1630))
+                if (img != null && ground > 0f) {
+                    // Painted shadow (83% of the picture's height) on the boots; never smaller than the width needs.
+                    val g = ground - wrapY
+                    val h = maxOf(g / CollageLayout.SHADOW_LINE, size.width * CollageLayout.BG_H / CollageLayout.BG_W)
+                    val w = h * CollageLayout.BG_W / CollageLayout.BG_H
+                    val left = (feetX - wrapX) - w / 2f
+                    drawImage(
+                        img, IntOffset.Zero, IntSize(img.width, img.height),
+                        IntOffset(left.roundToInt(), (g - CollageLayout.SHADOW_LINE * h).roundToInt()),
+                        IntSize(w.roundToInt(), h.roundToInt()),
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High
+                    )
+                    // Fade the picture's bottom edge into the page colour (the picture's own bottom is #2A162C).
+                    drawRect(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.Transparent, Color(0xFF2A162C)), startY = size.height - 90.dp.toPx(), endY = size.height
+                        )
+                    )
+                }
+            }
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            header()
+            StitchedMonster(readings, onOpenMetric, still = rememberMonsterStill(), onStage = { _, g, fx -> ground = g; feetX = fx }, onLoaded = { monsterReady = true })
+        }
+    }
 }
 
 /** The decoded layers, each with the canvas rectangle it covers (left, top, right, bottom). */
@@ -142,7 +219,10 @@ class MonsterLayers(
     val masks: MonsterMasks,
     /** Per part (by BodyPart ordinal): display-scale mask, rim glow and edge points. Null if the mask is missing. */
     val parts: Array<PartImages?>
-)
+) {
+    /** The sticker rim bitmaps, built once for this drawn size (collage CB-6). */
+    @Volatile var rimCache: Any? = null
+}
 
 /**
  * One part's cached images (SM-14.1), all built at load time. [rect] is the mask box on the canvas,
@@ -251,7 +331,12 @@ fun StitchedMonster(
     still: Boolean,
     debugRegions: Boolean = false,
     layers: MonsterLayers? = null,
-    initialSelected: BodyPart? = null
+    initialSelected: BodyPart? = null,
+    modifier: Modifier = Modifier,
+    /** Reports (stage top, ground line, feet centre x), all in window px, so the caller can place the backdrop. */
+    onStage: ((Float, Float, Float) -> Unit)? = null,
+    /** Called once the monster's layers are decoded and it can draw. */
+    onLoaded: () -> Unit = {}
 ) {
     var selected by remember { mutableStateOf(initialSelected) }
     var debug by remember { mutableStateOf(debugRegions) }
@@ -289,17 +374,22 @@ fun StitchedMonster(
     val aspect = anchors.height.toFloat() / anchors.width
     val preview = LocalInspectionMode.current
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("STITCHED MONSTER", style = PremiumType.Section.copy(color = Premium.TextSecondary))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wDp = maxWidth
+            // The monster fills the width, as before the collage; the caller draws the collage behind.
+            val widthPx = with(density) { wDp.roundToPx() }.coerceAtLeast(1)
             val hDp = wDp * aspect
-            val widthPx = with(density) { wDp.roundToPx() }
-            val decoded by produceState(layers, widthPx) {
+            val stageDp = hDp + wDp * MONSTER_FLOOR_PAD
+            val ox = 0f; val oy = 0f
+            val mWdp = wDp.value
+            val decoded by produceState(layers ?: MonsterCache.layers?.takeIf { it.base.width == widthPx }, widthPx) {
                 if (value == null || value!!.base.width != widthPx) {
-                    value = withContext(Dispatchers.IO) { decodeMonsterLayers(context.resources, anchors, widthPx) }
+                    value = withContext(Dispatchers.IO) { decodeMonsterLayers(context.resources, anchors, widthPx) }.also { if (!preview) MonsterCache.layers = it }
                 }
             }
+            LaunchedEffect(decoded != null) { if (decoded != null) onLoaded() }
             val latest = rememberUpdatedState(decoded)
             LaunchedEffect(decoded != null, still) {
                 if (preview || decoded == null) return@LaunchedEffect
@@ -314,9 +404,10 @@ fun StitchedMonster(
                     hintCaption = true
                 }
             }
-            // The stage (floor) runs a little below the figure's feet, so the foot shadows have room.
-            val stageDp = hDp + wDp * MONSTER_FLOOR_PAD
-            Box(Modifier.size(wDp, stageDp)) {
+            Box(Modifier.size(wDp, stageDp).onGloballyPositioned { c ->
+                val p = c.positionInWindow(); val k = c.size.width / anchors.width.toFloat()
+                onStage?.invoke(p.y, p.y + anchors.groundY * k, p.x + (anchors.feetX[0] + anchors.feetX[1]) / 2f * k)
+            }) {
                 Spacer(
                     Modifier
                         .size(wDp, stageDp)
@@ -324,12 +415,12 @@ fun StitchedMonster(
                             detectTapGestures(
                                 onTap = { pos ->
                                     // Undo the idle drift (a skew about the ground line) so taps land on the drawn part.
-                                    val k = size.width / anchors.width.toFloat()
+                                    val k = widthPx / anchors.width.toFloat()
                                     val gy = anchors.groundY * k
                                     val fh = max(1f, gy - anchors.bodyBox[1] * k)
                                     val s = MonsterMotion.headDriftDp(tMs, still) * 1.dp.toPx() / fh
-                                    val y = pos.y
-                                    val x = pos.x + s * (y - gy)
+                                    val y = pos.y - oy
+                                    val x = pos.x - ox + s * (y - gy)
                                     // Exact mask hit test in canvas pixels; small parts get a 48 dp target.
                                     val hit = latest.value?.masks?.hitTest(x / k, y / k, 24.dp.toPx() / k)
                                     if (hit != null && hit != selected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -340,9 +431,11 @@ fun StitchedMonster(
                         }
                         .drawWithCache {
                             val l = decoded
-                            val paint = if (l != null) MonsterPaint(l, this.size.width, this.size.width * aspect, density.density, states) else null
+                            val paint = if (l != null) MonsterPaint(l, l.base.width.toFloat(), l.base.height.toFloat(), density.density, states) else null
                             onDrawBehind {
-                                if (paint != null) paint.draw(this, states, bpm, if (still) 0L else tMs, still, selected, debug, fade, if (still || sweepStart < 0L) -1L else tMs - sweepStart)
+                                if (paint != null) translate(ox, oy) {
+                                    paint.draw(this, states, bpm, if (still) 0L else tMs, still, selected, debug, fade, if (still || sweepStart < 0L) -1L else tMs - sweepStart)
+                                }
                             }
                         }
                 )
@@ -350,15 +443,16 @@ fun StitchedMonster(
                 readings.firstOrNull { it.part == cardPart && it.part == selected }?.let { r ->
                     val bb = anchors.partMasks[r.part.maskKey()]?.bbox ?: floatArrayOf(0f, 0f, 0f, 0f)
                     val kPx = widthPx.toFloat() / anchors.width
+                    val oxI = ox.roundToInt(); val oyI = oy.roundToInt()
                     val gap = with(density) { 8.dp.roundToPx() }
                     val cardMax = with(density) { 280.dp.roundToPx() }
                     Box(
                         Modifier.layout { m, c ->
                             val p = m.measure(Constraints(maxWidth = minOf(cardMax, c.maxWidth)))
-                            val cx = (bb[0] + bb[2]) / 2f * kPx
+                            val cx = (bb[0] + bb[2]) / 2f * kPx + oxI
                             val x = (cx - p.width / 2f).roundToInt().coerceIn(0, max(0, c.maxWidth - p.width))
-                            var y = (bb[3] * kPx).roundToInt() + gap
-                            if (y + p.height > c.maxHeight) y = (bb[1] * kPx).roundToInt() - gap - p.height
+                            var y = (bb[3] * kPx).roundToInt() + oyI + gap
+                            if (y + p.height > c.maxHeight) y = (bb[1] * kPx).roundToInt() + oyI - gap - p.height
                             y = y.coerceIn(0, max(0, c.maxHeight - p.height))
                             layout(c.maxWidth, c.maxHeight) { p.place(x, y) }
                         }
@@ -370,8 +464,8 @@ fun StitchedMonster(
                 readings.sortedByDescending { MonsterMasks.PRIORITY.indexOf(it.part) }.forEach { r ->
                     val mb = anchors.partMasks[r.part.maskKey()]?.bbox ?: floatArrayOf(0f, 0f, 0f, 0f)
                     val b = floatArrayOf(mb[0] / anchors.width, mb[1] / anchors.height, mb[2] / anchors.width, mb[3] / anchors.height)
-                    var l = b[0] * wDp.value; var t = b[1] * hDp.value
-                    var w = (b[2] - b[0]) * wDp.value; var h = (b[3] - b[1]) * hDp.value
+                    var l = ox / density.density + b[0] * mWdp; var t = oy / density.density + b[1] * hDp.value
+                    var w = (b[2] - b[0]) * mWdp; var h = (b[3] - b[1]) * hDp.value
                     if (w < 48f) { l -= (48f - w) / 2f; w = 48f }
                     if (h < 48f) { t -= (48f - h) / 2f; h = 48f }
                     Box(
@@ -401,7 +495,13 @@ private fun PartCard(r: PartReading, onOpenMetric: (String) -> Unit, onClose: ()
         PartState.FAILING -> Premium.Bad
         PartState.NO_DATA -> Premium.TextSecondary
     }
-    GlassCard(Modifier.fillMaxWidth()) {
+    val cardState = when (r.state) {
+        PartState.ALIVE -> com.watchage.ui.theme.MetricState.GOOD
+        PartState.PATCHED -> com.watchage.ui.theme.MetricState.OKAY
+        PartState.FAILING -> com.watchage.ui.theme.MetricState.BAD
+        PartState.NO_DATA -> null
+    }
+    HauntedCard(Modifier.fillMaxWidth(), state = cardState) {
         Text(r.part.label.uppercase(), style = PremiumType.Section)
         Text(r.habitName, style = PremiumType.Body.copy(color = Premium.TextPrimary))
         Spacer(Modifier.height(8.dp))
@@ -454,14 +554,6 @@ private val DebugColours = arrayOf(
  */
 private val ARMS_IDX = BodyPart.ARMS.ordinal
 
-/** Extra stage height under the feet, as a share of the width. */
-internal const val MONSTER_FLOOR_PAD = 0.07f
-private val StageWall = Color(0xFF29182E)        // same purple as the Home pumpkin stage
-private val StageFloorFar = Color(0xFF34213D)
-private val StageFloorNear = Color(0xFF1B1021)
-private val StagePool = Color(0x665A3A66)
-private val FootShadow = Color(0xFF07030B)
-
 private class MonsterPaint(private val l: MonsterLayers, private val w: Float, private val h: Float, private val dp: Float, states: Array<PartState>) {
     private val a = l.anchors
     private val k = w / a.width
@@ -474,12 +566,6 @@ private class MonsterPaint(private val l: MonsterLayers, private val w: Float, p
     private val heartOff = dstOffset(l.heartRect); private val heartSize = dstSize(l.heartRect)
     private val lungsOff = dstOffset(l.lungsRect); private val lungsSize = dstSize(l.lungsRect)
     private val lidsOff = dstOffset(l.eyelidsRect); private val lidsSize = dstSize(l.eyelidsRect)
-    private val stageBitmap: ImageBitmap = buildStage()
-    private val footShadows: Array<Brush> = Array(2) { i ->
-        val c = footCentre(i)
-        Brush.radialGradient(listOf(FootShadow.copy(alpha = 0.85f), FootShadow.copy(alpha = 0.45f), Color.Transparent), center = c, radius = footRadius())
-    }
-    private val footSquash = 0.28f
     private val heartPivot = px(a.heartPivot)
     private val lungsPivot = px(a.lungsPivot)
     private val feetPivot = px(a.feetPivot)
@@ -490,48 +576,17 @@ private class MonsterPaint(private val l: MonsterLayers, private val w: Float, p
         drawContext.canvas.save(); drawContext.canvas.concat(idleMatrix)
         try { block() } finally { drawContext.canvas.restore() }
     }
-    private val boltL = px(a.boltLeftTip)
-    private val boltR = px(a.boltRightTip)
+    // Spark origins sit just behind each bolt tip, inside the body (RQ-4.2).
+    private val sparkO = MonsterSparks.origins(a)
+    private val boltL = Offset(sparkO[0] * k, sparkO[1] * k)
+    private val boltR = Offset(sparkO[2] * k, sparkO[3] * k)
+    private val outL = MonsterSparks.outward(a, left = true)
+    private val outR = MonsterSparks.outward(a, left = false)
     private val heartGlowR = max(a.heartBox[2] - a.heartBox[0], a.heartBox[3] - a.heartBox[1]) * k * 1.3f
     private val heartGlow = Brush.radialGradient(listOf(HeartRed.copy(alpha = 0.85f), HeartRed.copy(alpha = 0.25f), Color.Transparent), center = heartPivot, radius = heartGlowR)
 
     private val nParts = BodyPart.entries.size
-    private fun footCentre(i: Int): Offset {
-        val span = a.feetX[1] - a.feetX[0]
-        val x = if (i == 0) a.feetX[0] + span * 0.12f else a.feetX[1] - span * 0.13f
-        return Offset(x * k, (a.groundY - 6f) * k)
-    }
-    private fun footRadius() = (a.feetX[1] - a.feetX[0]) * 0.21f * k
 
-    /** The stage: purple wall to a floor with a soft pool of light under the feet, edges faded. Built once. */
-    private fun buildStage(): ImageBitmap {
-        val sw = w.roundToInt(); val sh = h.roundToInt() + (w * MONSTER_FLOOR_PAD).roundToInt()
-        val out = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(out)
-        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        val horizon = a.groundY * k - h * 0.09f
-        p.shader = android.graphics.LinearGradient(
-            0f, 0f, 0f, sh.toFloat(),
-            intArrayOf(StageWall.toArgb(), StageWall.toArgb(), StageFloorFar.toArgb(), StageFloorNear.toArgb()),
-            floatArrayOf(0f, (horizon / sh).coerceIn(0f, 0.99f), ((horizon + 1f) / sh).coerceIn(0.001f, 1f), 1f),
-            android.graphics.Shader.TileMode.CLAMP
-        )
-        c.drawRect(0f, 0f, sw.toFloat(), sh.toFloat(), p)
-        // Soft pool of light on the floor around the feet.
-        val cx = (a.feetX[0] + a.feetX[1]) / 2f * k; val cy = a.groundY * k
-        val rr = (a.feetX[1] - a.feetX[0]) * 0.9f * k
-        p.shader = android.graphics.RadialGradient(cx, 0f, rr, intArrayOf(StagePool.toArgb(), 0), null, android.graphics.Shader.TileMode.CLAMP)
-        c.save(); c.translate(0f, cy); c.scale(1f, 0.22f)
-        c.drawCircle(cx, 0f, rr, p)
-        c.restore()
-        // Fade the edges so there is no hard rectangle.
-        val cut = android.graphics.Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN) }
-        cut.shader = android.graphics.LinearGradient(0f, 0f, sw.toFloat(), 0f, intArrayOf(0, -1, -1, 0), floatArrayOf(0f, 0.10f, 0.90f, 1f), android.graphics.Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, sw.toFloat(), sh.toFloat(), cut)
-        cut.shader = android.graphics.LinearGradient(0f, 0f, 0f, sh.toFloat(), intArrayOf(0, -1, -1, 0), floatArrayOf(0f, 0.10f, 0.88f, 1f), android.graphics.Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, sw.toFloat(), sh.toFloat(), cut)
-        return out.asImageBitmap()
-    }
     private fun tl(r: FloatArray) = Offset((r[0] * k).roundToInt().toFloat(), (r[1] * k).roundToInt().toFloat())
 
     /** Top-left of each part's mask and glow images on the display canvas. */
@@ -588,6 +643,30 @@ private class MonsterPaint(private val l: MonsterLayers, private val w: Float, p
     } ?: l.base
     private val armPiece: ImageBitmap? = armSplit?.let { buildPatch(ARMS_IDX, states[ARMS_IDX], it.left) }
     private var armAng = 0f
+
+    // Sticker rim (collage CB-4 to CB-7): the body (arm cut out) and the reaching arm, each dilated from its
+    // own alpha. Built once per drawn size and cached on the layers, never per frame.
+    private class Rim(val body: ImageBitmap, val arm: ImageBitmap?, val pad: Int)
+    private fun alphaOf(b: Bitmap): ByteArray {
+        val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+        return ByteArray(px.size) { (px[it] ushr 24).toByte() }
+    }
+    private fun rimBitmap(r: StickerOutline.Result): ImageBitmap = Bitmap.createBitmap(r.argb, r.width, r.height, Bitmap.Config.ARGB_8888).asImageBitmap()
+    private fun buildRim(): Rim {
+        val radius = StickerOutline.radiusPx(w)
+        val bb = baseNoArm.asAndroidBitmap()
+        val body = StickerOutline.build(alphaOf(bb), bb.width, bb.height, radius)
+        val arm = armPiece?.let { p -> val ab = p.asAndroidBitmap(); rimBitmap(StickerOutline.build(alphaOf(ab), ab.width, ab.height, radius)) }
+        return Rim(rimBitmap(body), arm, body.pad)
+    }
+    private val rim: Rim by lazy { (l.rimCache as? Rim) ?: buildRim().also { l.rimCache = it } }   // no longer drawn
+
+    private val shadowEllipses = ContactShadow.ellipses(a.feetX[0], a.feetX[1], a.groundY, k)
+    private val shadowBrushes: List<Brush> = shadowEllipses.map { e ->
+        val c = Color(ContactShadow.COLOUR)
+        val mid = ContactShadow.CENTRE_ALPHA * e.alphaFactor
+        Brush.radialGradient(listOf(c.copy(alpha = mid), c.copy(alpha = mid * 0.4f), Color.Transparent), center = Offset(e.cx, e.cy), radius = e.rx)
+    }
 
     /** Each part's state patch (SM-3.5): the base inside the mask, greyed, built once per state set. */
     private val patches: Array<ImageBitmap?> = Array(nParts) { i ->
@@ -653,18 +732,20 @@ private class MonsterPaint(private val l: MonsterLayers, private val w: Float, p
         MonsterMotion.idleTransform(idleValues, feetPivot.y, figureHeight, headDx * dp, inhale, still)
         fade.set(selected, t, still)
         val amount = fade.amount(t, still)
-        // 0. Pumpkin-style stage: purple wall and floor, replacing the rays behind the monster.
-        drawImage(stageBitmap)
-        // 1. Foot shadows (spec v6): a soft dark oval under each foot. They stay on the ground; only
-        //    their width follows the weight shift (+-2%).
-        scale(MonsterMotion.shadowScaleX(headDx), 1f, feetPivot) {
-            for (i in 0..1) {
-                val c = footCentre(i)
-                scale(1f, footSquash, c) { drawCircle(footShadows[i], footRadius(), c) }
+        // 1. Contact shadow (collage CB-8 to CB-10): one soft ellipse under each boot and a faint wide one
+        //    joining them, tops on the soles. It follows the weight shift by at most 2 dp.
+        translate(ContactShadow.shiftPx(headDx, dp), 0f) {
+            for (i in shadowEllipses.indices) {
+                val e = shadowEllipses[i]
+                scale(1f, e.ry / e.rx, Offset(e.cx, e.cy)) { drawCircle(shadowBrushes[i], e.rx, Offset(e.cx, e.cy)) }
             }
         }
+        armAng = MonsterMotion.armAngle(t, inhale, still)
         idle {
-            // 2. Base, then each part's state inside its own mask only (SM-3.5).
+            // (The cream sticker rim was removed on request.)
+            // Neck lightning first, so the body covers it and the sparks come from behind the neck.
+            lightning(this, states[BodyPart.NECK_BOLTS.ordinal], t, still)
+            // Base, then each part's state inside its own mask only (SM-3.5).
             drawImage(baseNoArm, IntOffset.Zero, IntSize(baseNoArm.width, baseNoArm.height), IntOffset.Zero, baseSize)
             armAng = MonsterMotion.armAngle(t, inhale, still)
             val ap = armPiece; val sp = armSplit
@@ -705,8 +786,8 @@ private class MonsterPaint(private val l: MonsterLayers, private val w: Float, p
             }
             scale(ls, ls, lungsPivot) { rimGlow(this, BodyPart.LUNGS, states[BodyPart.LUNGS.ordinal], t, still, shown, amount, ring, sweepSince) }
             scale(hs, hs, heartPivot) { rimGlow(this, BodyPart.HEART, heartState, t, still, shown, amount, ring, sweepSince) }
-            // 7. Bolt lightning and sparks.
-            lightning(this, states[BodyPart.NECK_BOLTS.ordinal], t, still)
+            // 7. Bolt lightning and sparks: drawn behind the base (see below); only the failing darkening sits here.
+            if (states[BodyPart.NECK_BOLTS.ordinal] == PartState.FAILING) darken(this, BodyPart.NECK_BOLTS, 0.45f)
             // Other parts' touches, seams and stitches; the debug overlay.
             veinsAndBrain(this, states, t, still)
             for (i in 0 until nParts) seams(this, BodyPart.entries[i], states[i], t, still)
@@ -763,7 +844,12 @@ private class MonsterPaint(private val l: MonsterLayers, private val w: Float, p
 
     /** Lightning between the bolt tips (SM-9): jagged core plus a wide soft cyan glow, sparks. */
     private fun lightning(d: DrawScope, s: PartState, t: Long, still: Boolean) = with(d) {
-        if (s == PartState.FAILING) darken(this, BodyPart.NECK_BOLTS, 0.45f)
+        // Drawn behind the body now (user request), so the neck hides the arc and sparks come from behind.
+        // Reduced motion: one faint static glow behind each bolt, no arcs or sparks (RQ-4.5).
+        if (still) {
+            if (s != PartState.NO_DATA && s != PartState.FAILING) for (o in arrayOf(boltL, boltR)) drawCircle(ElectricCyan, 0.03f * w, o, alpha = 0.18f)
+            return@with
+        }
         val slot = MonsterMotion.slot(t)
         if (MonsterMotion.dyingSpark(slot, s, still)) tipSparks(this, slot, 1, 0.5f)
         val strength = MonsterMotion.arcStrength(slot, s, still)
@@ -786,12 +872,14 @@ private class MonsterPaint(private val l: MonsterLayers, private val w: Float, p
     }
 
     private fun tipSparks(d: DrawScope, slot: Long, count: Int, strength: Float) = with(d) {
-        val len = 0.025f * w
+        // Long enough to clear the silhouette; always flying outward, away from the neck (RQ-4.2).
+        val len = 0.05f * w
         for (side in 0..1) {
             val tip = if (side == 0) boltL else boltR
+            val out = if (side == 0) outL else outR
             for (j in 0 until count) {
                 MonsterMotion.spark(slot, j + side * 8, sparkDir)
-                val ex = tip.x + sparkDir[0] * len * sparkDir[2]
+                val ex = tip.x + kotlin.math.abs(sparkDir[0]) * out * len * sparkDir[2]
                 val ey = tip.y + sparkDir[1] * len * sparkDir[2]
                 drawLine(ElectricCore, tip, Offset(ex, ey), 1.1f * dp, StrokeCap.Round, alpha = 0.9f * strength)
             }
@@ -873,7 +961,7 @@ private fun phase(t: Long, periodMs: Long): Float = ((t % periodMs).toFloat() / 
 
 /** Still when animations are off or battery saver is on (same rule as the ray backdrop, SM-7.2). */
 @Composable
-private fun rememberMonsterStill(): Boolean {
+internal fun rememberMonsterStill(): Boolean {
     val context = LocalContext.current
     var still by remember { mutableStateOf(monsterStill(context)) }
     DisposableEffect(context) {
@@ -903,11 +991,24 @@ private fun sampleReadings(states: Map<BodyPart, PartState>): List<PartReading> 
 }
 
 @Composable
-private fun PreviewWith(readings: List<PartReading>, still: Boolean = false, debug: Boolean = false, selected: BodyPart? = null) {
+private fun PreviewWith(readings: List<PartReading>, still: Boolean = false, debug: Boolean = false, selected: BodyPart? = null, widthDp: Int = 380) {
     val context = LocalContext.current
-    val layers = remember { decodeMonsterLayers(context.resources, loadMonsterAnchors(context), 760) }
+    val layers = remember(widthDp) {
+        // Same size the screen would pick for this width, so the preview shows the real layout (collage CB-1 to CB-3).
+        val anchors = loadMonsterAnchors(context)
+        val boxW = widthDp * context.resources.displayMetrics.density
+        decodeMonsterLayers(context.resources, anchors, boxW.roundToInt().coerceAtLeast(1))
+    }
     StitchedMonster(readings, {}, still = still, debugRegions = debug, layers = layers, initialSelected = selected)
 }
+
+@Preview(name = "Small phone", backgroundColor = 0xFF07050A, showBackground = true, widthDp = 320)
+@Composable
+private fun PreviewSmallPhone() = PreviewWith(sampleReadings(emptyMap()), widthDp = 320)
+
+@Preview(name = "Tablet", backgroundColor = 0xFF07050A, showBackground = true, widthDp = 720)
+@Composable
+private fun PreviewTablet() = PreviewWith(sampleReadings(emptyMap()), widthDp = 720)
 
 @Preview(name = "All alive", backgroundColor = 0xFF07050A, showBackground = true, widthDp = 380)
 @Composable

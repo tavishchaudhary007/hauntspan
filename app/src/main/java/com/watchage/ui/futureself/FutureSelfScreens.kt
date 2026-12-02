@@ -64,6 +64,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -134,7 +137,8 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
         onRetry = { vm.endCall(); startCall() },
         onPip = { enterPip(context, true) },
         onToggleDemo = { vm.toggleDemo() },
-        onSaveDemo = { vm.saveDemo() }
+        onSaveDemo = { vm.saveDemo() },
+        onLabDebug = { vm.lab.toggleDebug() }
     )
 
     Box(Modifier.fillMaxSize().background(Night)) {
@@ -166,7 +170,8 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
                 onCall = { startCall() },
                 onBack = onBack,
                 onMakeReal = if (vm.labConfigured && !labUi.setupDone) ({ vm.openLabSetup() }) else null,
-                onDelete = { vm.deleteFaceAndVoice() }
+                onDelete = { vm.deleteFaceAndVoice() },
+                onRecordAgain = if (vm.labConfigured && labUi.savedRecording) ({ vm.recordAgain() }) else null
             )
             Phase.LAB_SETUP -> LabSetupFlow(labUi, vm.lab, still, onBack = { vm.closeLab() })
             Phase.LAB_CALL -> LabCallContent(
@@ -179,7 +184,15 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
                 actions = actions,
                 still = still,
                 inPip = inPip,
-                person = vm.lab.personBox
+                person = vm.lab.personBox,
+                captionTrack = vm.lab.captionTrack,
+                captionClock = { vm.lab.captionClock() },
+                realAge = vm.realAge,
+                equivalentAge = vm.equivalentAge,
+                volumeZero = { vm.lab.mediaVolumeZero() },
+                sourceHeight = vm.lab.sourceHeight,
+                onTestLab = { vm.lab.testLab() },
+                onCloseDebug = { vm.lab.toggleDebug() }
             )
             Phase.CALL -> CallContent(
                 ui = ui,
@@ -188,7 +201,12 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
                 actions = actions,
                 still = still,
                 inPip = inPip,
-                personOf = { w, h -> vm.personBox(w, h) }
+                faceOf = { w, h -> vm.faceBox(w, h) },
+                letterbox = vm.letterbox?.asImageBitmap(),
+                captionTrack = vm.captionTrack,
+                captionClock = { vm.captionClock() },
+                realAge = vm.realAge,
+                equivalentAge = vm.equivalentAge
             )
         }
     }
@@ -248,7 +266,8 @@ internal fun FacePlaceholder(modifier: Modifier, label: String) {
 
 @Composable
 fun ConsentContent(onAgree: () -> Unit, onNotNow: () -> Unit) {
-    // Room for the floating glass bar, so Agree and Not now stay above it.
+    Box(Modifier.fillMaxSize()) {
+    // Room for the floating glass bar, so Agree stays above it.
     Column(Modifier.fillMaxSize().padding(20.dp).padding(LocalBottomBarPadding.current), verticalArrangement = Arrangement.Bottom) {
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Panel).border(1.dp, Ring, RoundedCornerShape(24.dp)).padding(22.dp),
@@ -260,11 +279,16 @@ fun ConsentContent(onAgree: () -> Unit, onNotNow: () -> Unit) {
             Bullet("On the free tier, Google may use them to improve its products.")
             Bullet("No raw health data is sent. No photo is sent.")
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onAgree, colors = lamp(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Agree") }
-                OutlinedButton(onClick = onNotNow, modifier = Modifier.heightIn(min = 48.dp)) { Text("Not now", color = Premium.TextPrimary) }
-            }
+            Button(onClick = onAgree, colors = lamp(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Agree") }
         }
+    }
+    // Back, top left, instead of "Not now" (user request).
+    androidx.compose.material3.IconButton(
+        onClick = onNotNow,
+        modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp).size(48.dp)
+    ) {
+        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Premium.TextPrimary)
+    }
     }
 }
 
@@ -295,8 +319,14 @@ internal fun CaptureScreen(onCaptured: (Bitmap) -> Unit, onBack: () -> Unit) {
 fun CaptureContent(verdict: FaceGuidance.Verdict, camera: @Composable () -> Unit, onCapture: () -> Unit, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp).padding(LocalBottomBarPadding.current), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("One photo for the lab", style = PremiumType.Title)
+        // The call shows the whole photo, so ask for a little room around the head (user request).
+        Text("Hold the phone at arm's length, so your whole head and shoulders fit.", color = Premium.TextSecondary, fontFamily = LabNotes, fontSize = 14.sp)
         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp)).border(2.dp, if (verdict == FaceGuidance.Verdict.OK) Premium.Good else Ring, RoundedCornerShape(28.dp))) { camera() }
-        Text(verdict.message, color = if (verdict == FaceGuidance.Verdict.OK) Premium.Good else Premium.TextPrimary, fontFamily = LabNotes, fontSize = 16.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        // Fixed two-line height, so the camera frame above never resizes when the message changes.
+        androidx.compose.animation.Crossfade(verdict, label = "guidance", modifier = Modifier.fillMaxWidth().height(48.dp)) { v ->
+            Text(v.message, color = if (v == FaceGuidance.Verdict.OK) Premium.Good else Premium.TextPrimary, fontFamily = LabNotes, fontSize = 16.sp,
+                lineHeight = 22.sp, maxLines = 2, modifier = Modifier.fillMaxWidth().wrapContentHeight(Alignment.CenterVertically), textAlign = TextAlign.Center)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onCapture, enabled = verdict == FaceGuidance.Verdict.OK, colors = lamp(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Capture") }
             OutlinedButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Back", color = Premium.TextPrimary) }
@@ -396,9 +426,15 @@ fun RevealContent(
     original: Bitmap?, look: TimelineLook?, aged: @Composable () -> Unit, onCall: () -> Unit, onBack: () -> Unit,
     /** Opens the realistic setup (lab), when the lab is configured and not yet set up. */
     onMakeReal: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    /** Spec future-self-reuse-recording RU-3.2: shown only when a valid saved take exists. */
+    onRecordAgain: (() -> Unit)? = null
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp).padding(LocalBottomBarPadding.current), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Back, top left, instead of "Not now" (user request), nudged up and left into the corner.
+        androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp, y = (-12).dp).size(48.dp)) {
+            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Premium.TextPrimary)
+        }
         Text(LivePrompts.REVEAL, color = Premium.TextPrimary, fontFamily = LabNotes, fontSize = 20.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -410,18 +446,22 @@ fun RevealContent(
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.fillMaxWidth().aspectRatio(0.75f).clip(RoundedCornerShape(18.dp))) { aged() }
-                Text(look?.let { "At 70 (body of ${String.format(Locale.US, "%.0f", it.age)})" } ?: "At 70", color = Muted, fontFamily = LabNotes, modifier = Modifier.padding(top = 6.dp))
+                Text(look?.let { "At ${String.format(Locale.US, "%.0f", it.age)} (body of ${it.looksInt})" } ?: "At 70", color = Muted, fontFamily = LabNotes, modifier = Modifier.padding(top = 6.dp))
             }
         }
         Text(LivePrompts.DISCLAIMER, color = Muted, fontSize = 12.sp)
         Spacer(Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             Button(onClick = onCall, colors = lamp(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Call your future self") }
-            OutlinedButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Not now", color = Premium.TextPrimary) }
         }
         if (onMakeReal != null || onDelete != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             onMakeReal?.let { OutlinedButton(onClick = it, modifier = Modifier.heightIn(min = 48.dp)) { Text("Make it real (lab)", color = Premium.TextPrimary) } }
             onDelete?.let { OutlinedButton(onClick = it, modifier = Modifier.heightIn(min = 48.dp)) { Text("Delete my face and voice", color = Premium.TextPrimary) } }
+        }
+        onRecordAgain?.let {
+            androidx.compose.material3.TextButton(onClick = it, modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) {
+                Text("Record again", color = Muted, fontSize = 13.sp)
+            }
         }
     }
 }
@@ -442,7 +482,9 @@ class CallActions(
     val onRetry: () -> Unit = {},
     val onPip: () -> Unit = {},
     val onToggleDemo: () -> Unit = {},
-    val onSaveDemo: () -> Unit = {}
+    val onSaveDemo: () -> Unit = {},
+    /** Debug builds (spec lab-call-stuck-filler LS-6): the lab debug panel. */
+    val onLabDebug: () -> Unit = {}
 )
 
 /** The person's box in screen pixels for the on-device face, from the selfie mask (FSV2-11.4). */
@@ -467,8 +509,9 @@ internal fun devicePersonBox(still: com.watchage.futureself.FaceStill?, viewW: F
 }
 
 /**
- * The on-device call (FSV2-6, FSV2-9.4): backdrop, pumpkin, the person (transparent GL), the
- * candle-flicker vignette, then the call controls. In picture in picture only the scene shows.
+ * The on-device call (spec future-self-backdrops-v2 BD-1): the captured photo as it is, framed with no zoom, a
+ * blurred copy of it in any letterbox bars, the steady aged face, the call controls, and on top of everything a
+ * small pumpkin in the top right with the looks age. In picture in picture only the photo shows.
  */
 @Composable
 fun CallContent(
@@ -478,26 +521,35 @@ fun CallContent(
     actions: CallActions,
     still: Boolean = false,
     inPip: Boolean = false,
-    personOf: ((Float, Float) -> com.watchage.futureself.Box?)? = null
+    faceOf: ((Float, Float) -> com.watchage.futureself.Box?)? = null,
+    letterbox: androidx.compose.ui.graphics.ImageBitmap? = null,
+    captionTrack: com.watchage.futureself.CaptionTrack? = null,
+    captionClock: () -> Long = { 0L },
+    realAge: Double? = null,
+    equivalentAge: Double? = null
 ) {
-    val since = rememberSwitchClock(ui.switchedAt, still)
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }; val hPx = with(density) { maxHeight.toPx() }
-        val person = remember(wPx, hPx, personOf) { personOf?.invoke(wPx, hPx) }
-        CallBackdrop(decliningBlend(ui.looks, ui.timeline, ui.previous, since), still)
-        CallPumpkin(ui.looks, ui.timeline, ui.previous, ui.switchedAt, still, person)
+        val faceBox = remember(wPx, hPx, faceOf) { faceOf?.invoke(wPx, hPx) }
+        // The photo fills the screen (user request): no blurred fill.
         face()
-        CandleVignette(still)
-        if (inPip) return@BoxWithConstraints
-        val look = ui.looks[ui.timeline]
-        CallOverlay(
-            name = "You \u00B7 ${look?.age?.let { Math.round(it) } ?: 70}", look = look, looks = ui.looks, timeline = ui.timeline,
-            available = ui.looks.keys.toList(), timerLabel = timerText(ui), captions = ui.captions, captionsOn = ui.captionsOn,
-            notice = ui.error, noticeRetry = if (ui.error != null && !ui.offline) actions.onRetry else null,
-            smallNote = if (ui.offline) "Offline: the lab reads you its notes instead." else null,
-            disclaimer = LivePrompts.DISCLAIMER, barUi = ui, cameraOn = ui.cameraOn, selfView = selfView, actions = actions
-        )
+        if (!inPip) {
+            val look = ui.looks[ui.timeline]
+            CallOverlay(
+                // Age only: the corner pumpkin shows the looks age (user request).
+                name = "Age ${look?.let { Math.round(it.age) } ?: 70}", look = look, looks = ui.looks, timeline = ui.timeline,
+                available = ui.looks.keys.toList(), timerLabel = timerText(ui), captions = ui.captions, captionsOn = ui.captionsOn,
+                notice = ui.error, noticeRetry = if (ui.error != null && !ui.offline) actions.onRetry else null,
+                smallNote = if (ui.offline) "Offline: the lab reads you its notes instead." else ui.labNote,
+                disclaimer = LivePrompts.DISCLAIMER, barUi = ui, cameraOn = ui.cameraOn, selfView = selfView, actions = actions,
+                captionTrack = captionTrack, captionClock = captionClock, captionsStill = still,
+                // Same rule as the real call (user update): Stay / Change, or Keep / Slip for a fit user.
+                switchLabels = com.watchage.futureself.SwitchLabels.of(equivalentAge, realAge)
+            )
+            // Topmost layer: the corner pumpkin (BD-1.5), moved left when it would cover the face.
+            CornerPumpkin(ui.looks, ui.timeline, faceBox, wPx)
+        }
     }
 }
 
@@ -620,13 +672,17 @@ private fun PreviewFrame(content: @Composable BoxScope.() -> Unit) = Box(Modifie
 @Preview(name = "Side-by-side reveal", widthDp = 380, heightDp = 760)
 @Composable private fun PreviewReveal() = PreviewFrame { RevealContent(null, sampleLooks[Timeline.AS_IS], { FacePlaceholder(Modifier.fillMaxSize(), "at 70") }, {}, {}) }
 
-@Composable private fun CallPreview(ui: FutureUi) = PreviewFrame {
-    CallContent(ui, { FacePlaceholder(Modifier.fillMaxSize(), "${ui.timeline.label} face") }, { FacePlaceholder(Modifier.fillMaxSize(), "you") }, CallActions())
+@Composable private fun CallPreview(ui: FutureUi, real: Double = 34.0, equivalent: Double = 38.0) = PreviewFrame {
+    CallContent(ui, { FacePlaceholder(Modifier.fillMaxSize(), "${ui.timeline.label} face") }, { FacePlaceholder(Modifier.fillMaxSize(), "you") }, CallActions(),
+        realAge = real, equivalentAge = equivalent)
 }
 
 @Composable private fun CallPreviewStill(ui: FutureUi) = PreviewFrame {
-    CallContent(ui, { FacePlaceholder(Modifier.fillMaxSize(), "${ui.timeline.label} face") }, { FacePlaceholder(Modifier.fillMaxSize(), "you") }, CallActions(), still = true)
+    CallContent(ui, { FacePlaceholder(Modifier.fillMaxSize(), "${ui.timeline.label} face") }, { FacePlaceholder(Modifier.fillMaxSize(), "you") }, CallActions(), still = true,
+        realAge = 34.0, equivalentAge = 38.0)
 }
+
+@Preview(name = "Call, fit user (Keep / Slip)", widthDp = 380, heightDp = 800) @Composable private fun PreviewCallFit() = CallPreview(sampleUi(Timeline.AS_IS), real = 34.0, equivalent = 30.0)
 
 @Preview(name = "Call, future A (declining)", widthDp = 380, heightDp = 800) @Composable private fun PreviewCallA() = CallPreview(sampleUi(Timeline.AS_IS))
 @Preview(name = "Call, future B (healthy)", widthDp = 380, heightDp = 800) @Composable private fun PreviewCallB() = CallPreview(sampleUi(Timeline.FIXED))

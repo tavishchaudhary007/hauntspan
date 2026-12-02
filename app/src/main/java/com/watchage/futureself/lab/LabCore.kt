@@ -14,6 +14,8 @@ object LabConstants {
     const val VOICE_SAMPLE_MAX_S = 60
     const val DRIVING_VIDEO_S = 10
     const val UPLOAD_TRIES = 3
+    /** Spec future-self-reuse-recording RU-3.4: bump when the consent wording changes; every saved take is asked again. */
+    const val CONSENT_VERSION = 1
     const val CANDLELIGHT = "The lab is asleep, so future you came by candlelight instead."
     const val LIKENESS = "AI-generated likeness of you. Not a prediction."
     /** FSV2-8.5: the lab's age estimate says under 18. */
@@ -108,11 +110,25 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
 
     val isAnswering: Boolean get() = answering
 
-    /** The user stopped speaking: a filler right away (returns it so the player can cut to it). */
+    /** The user stopped speaking: a filler right away (returns it so the player can cut to it). At most
+     *  [MAX_FILLERS] fillers play until an answer clip plays (spec lab-call-stuck-filler LS-5: never a filler loop). */
     fun userStopped(): Clip? {
         if (answering) return null
         answering = true; answerDone = false; nextIndex = 0; arrived.clear(); queue.clear()
+        return nextFiller()
+    }
+
+    /** Fillers played since the last answer clip. */
+    var fillersSinceAnswer = 0
+        private set
+
+    /** After an error state the next question may have its filler again. */
+    fun resetFillers() { fillersSinceAnswer = 0 }
+
+    private fun nextFiller(): Clip? {
+        if (fillersSinceAnswer >= MAX_FILLERS) return null
         val f = fillers.getOrNull(fillerTurn++ % fillers.size.coerceAtLeast(1)) ?: return null
+        fillersSinceAnswer++
         current = f
         return f
     }
@@ -138,6 +154,7 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
         answering = true; answerDone = true; nextIndex = clips.size
         clips.drop(1).forEachIndexed { i, u -> queue.addLast(Clip.Answer(i + 1, u)) }
         current = Clip.Answer(0, clips[0])
+        fillersSinceAnswer = 0
         return current
     }
 
@@ -145,12 +162,18 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
     fun cancel(): Clip { queue.clear(); arrived.clear(); answering = false; current = idle; return idle }
 
     private fun advance(): Clip {
+        val was = current
         current = queue.removeFirstOrNull() ?: run {
             if (answerDone) answering = false
+            // Still waiting after the first filler: one more (LS-5), then the idle loop. Never a third.
+            if (answering && was is Clip.Filler) nextFiller()?.let { return it }
             idle
         }
+        if (current is Clip.Answer) fillersSinceAnswer = 0
         return current
     }
+
+    companion object { const val MAX_FILLERS = 2 }
 }
 
 /** When a turn is answered by candlelight instead of the lab (FR-C.6). */

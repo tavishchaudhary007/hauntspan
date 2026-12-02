@@ -109,12 +109,23 @@ fun LabResultCard(text: String, onOpen: () -> Unit) {
             .clip(RoundedCornerShape(18.dp))
             .background(ChipBg)
             .border(1.dp, ChipRing, RoundedCornerShape(18.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text("From the lab (offline)", color = Muted, fontFamily = LabNotes, fontSize = 12.sp)
+        // Header and the "i" on one line (user request); the "Calculated in the lab" line is gone.
+        androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("From the lab (offline)", color = Muted, fontFamily = LabNotes, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onOpen)
+                    .semantics { role = Role.Button; contentDescription = "Calculated in the lab: see where the numbers came from" },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(Modifier.size(18.dp).clip(CircleShape).border(1.dp, Premium.Good, CircleShape), contentAlignment = Alignment.Center) {
+                    Text("i", color = Premium.Good, fontFamily = LabNotes, fontSize = 12.sp)
+                }
+            }
+        }
         Text(text, color = Premium.TextPrimary, fontSize = 15.sp, lineHeight = 22.sp)
-        LabChip(onClick = onOpen)
     }
 }
 

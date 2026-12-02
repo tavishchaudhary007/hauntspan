@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -95,7 +96,7 @@ private const val METRIC_KEY = "key"
 private const val PORTRAIT_ROUTE = "portrait"
 private const val PORTRAIT_SETUP_ROUTE = "portrait_setup"
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun WatchAgeNavGraph(controls: AppControls) {
     val navController = rememberNavController()
@@ -105,7 +106,7 @@ fun WatchAgeNavGraph(controls: AppControls) {
     val bottomPadding = glassBarPadding()
 
     // The pages fill the whole screen; the bar floats on top of them (no Scaffold bottom slot).
-    Box(Modifier.fillMaxSize().background(Premium.Void)) {
+    Box(Modifier.fillMaxSize().background(Premium.Void).semantics { testTagsAsResourceId = true }) {
         CompositionLocalProvider(LocalBottomBarPadding provides bottomPadding) {
             NavHost(
                 navController,
@@ -169,7 +170,11 @@ fun WatchAgeNavGraph(controls: AppControls) {
                 }
                 composable(Screen.Trends.route) {
                     // The monster's "Open in Breakdown" goes to that habit's detail page.
-                    TrendsScreen(onOpenMetric = { navController.navigate("$METRIC_ROUTE/$it") }, onHaunt = { navController.navigate("haunt") })
+                    TrendsScreen(
+                        onOpenMetric = { navController.navigate("$METRIC_ROUTE/$it") },
+                        onHaunt = { navController.navigate("haunt") },
+                        onOpenRequiem = { navController.navigate("requiem") }
+                    )
                 }
                 composable(Screen.About.route) {
                     AboutScreen(controls = controls, onOpenProbe = { navController.navigate("probe") })
@@ -182,6 +187,8 @@ fun WatchAgeNavGraph(controls: AppControls) {
                 // Heart in a Jar (spec heart-in-a-jar), opened from the jar button on Home.
                 composable("haunt") { com.watchage.ui.trends.ghosts.GhostsScreen(onBack = { navController.popBackStack() }) }
                 composable("heart_jar") { com.watchage.ui.pulse.HeartJarScreen(onBack = { navController.popBackStack() }) }
+                // Heartbeat Requiem on its own screen (spec requiem-screen-cls RQ-1), from the Trends doorway.
+                composable("requiem") { com.watchage.ui.trends.requiem.RequiemScreen(onBack = { navController.popBackStack() }) }
             }
         }
 
@@ -191,8 +198,8 @@ fun WatchAgeNavGraph(controls: AppControls) {
         // rebuilt per page and after the keyboard closes, so its blur area is measured afresh: a
         // stale blur area showed as a dark band across Home after coming back from the chat.
         val keyboardUp = WindowInsets.isImeVisible
-        // No bar during the future-self call (user request): the call owns the whole screen.
-        if (!keyboardUp && currentDest?.route != "future_self") key(currentDest?.route) {
+        // No bar during the future-self call or the Ghost Doctor chat (user requests): they own the whole screen.
+        if (!keyboardUp && currentDest?.route != "future_self" && currentDest?.route != "ghost_chat") key(currentDest?.route) {
         GlassNavBar(
             hazeState = hazeState,
             blur = blur,

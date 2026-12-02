@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okio.BufferedSink
 import okio.source
 import java.io.File
@@ -31,7 +32,9 @@ class UnderAgeException : IOException("under_18")
 
 data class SetupStatus(val stage: String, val progress: Double, val done: Boolean, val error: String?, val clips: Map<String, Map<String, String>>)
 
-data class SpokenLine(val index: Int, val text: String, val url: String?, val lipsync: Boolean)
+/** [words]: the lab's Whisper word times for the clip as a JSON array (spec future-self-live-captions LC-1.2), or null.
+ *  [error]: "stage: message" when the lab could not render this sentence (spec lab-call-stuck-filler LS-3). */
+data class SpokenLine(val index: Int, val text: String, val url: String?, val lipsync: Boolean, val words: String? = null, val error: String? = null)
 
 /**
  * The lab, reached only through the Worker's /lab routes (FR-B.1): the phone sends its app token and never
@@ -95,6 +98,90 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
         }
     }
 
+    // ---------------------------------------------------------------- the phone cache (spec lab-call-phone-cache)
+
+    /** The lab's model versions per cached item kind (from /health), or null when it does not answer. */
+    fun versions(): Map<String, String>? = runCatching {
+        http.newBuilder().callTimeout(10, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
+            if (!r.isSuccessful) return null
+            JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject.getAsJsonObject("versions")
+                ?.entrySet()?.associate { (k, v) -> k to v.asString }
+        }
+    }.getOrNull()
+
+    data class Opened(val sessionId: String, val buckets: Map<String, Int>, val missing: List<String>)
+
+    private fun fileBody(f: File, type: String) = f.asRequestBody(type.toMediaType())
+    private fun bytesBody(b: ByteArray, type: String) = b.toRequestBody(type.toMediaType())
+    private fun ages(b: MultipartBody.Builder, chronological: Double, ages: Map<String, Double>, declining: String) = b
+        .addFormDataPart("chronological", "%.1f".format(java.util.Locale.US, chronological))
+        .addFormDataPart("declining", declining)
+        .apply { LabConstants.TIMELINES.forEach { addFormDataPart(it, "%.1f".format(java.util.Locale.US, ages.getValue(it))) } }
+
+    private fun missing(o: com.google.gson.JsonObject) = o.getAsJsonArray("missing")?.map { it.asString } ?: emptyList()
+
+    /** PC-6: raw multipart; voice_conds and the consent clip. */
+    fun openSession(consent: File, voiceConds: ByteArray?, chronological: Double, ages: Map<String, Double>, declining: String): Opened {
+        val b = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("consent_clip", "consent.wav", fileBody(consent, "audio/wav"))
+        voiceConds?.let { b.addFormDataPart("voice_conds", "voice_conds.safetensors", bytesBody(it, "application/octet-stream")) }
+        ages(b, chronological, ages, declining)
+        http.newCall(req("/session/open").post(b.build()).build()).execute().use { r ->
+            if (!r.isSuccessful) throw SpeakHttpException(r.code, r.body?.string().orEmpty())
+            val o = JsonParser.parseString(r.body!!.string()).asJsonObject
+            val buckets = o.getAsJsonObject("buckets").entrySet().associate { (k, v) -> k to v.asInt }
+            return Opened(o.get("session_id").asString, buckets, missing(o))
+        }
+    }
+
+    /** PC-6: one bucket set per request (retried alone by the caller); returns what the lab still misses. */
+    fun uploadBucket(session: String, timeline: String, bucket: Int, face: ByteArray?, idle: ByteArray?, takes: Map<String, ByteArray>): List<String> {
+        val b = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("session_id", session).addFormDataPart("timeline", timeline).addFormDataPart("bucket", bucket.toString())
+        face?.let { b.addFormDataPart("face", "face.png", bytesBody(it, "image/png")) }
+        idle?.let { b.addFormDataPart("idle", "idle.mp4", bytesBody(it, "video/mp4")) }
+        takes.forEach { (name, bytes) -> b.addFormDataPart("takes", "take_$name.wav", bytesBody(bytes, "audio/wav")) }
+        http.newCall(req("/session/bucket").post(b.build()).build()).execute().use { r ->
+            if (!r.isSuccessful) throw SpeakHttpException(r.code, r.body?.string().orEmpty())
+            return missing(JsonParser.parseString(r.body!!.string()).asJsonObject)
+        }
+    }
+
+    /** PC-6: builds what is missing; [photo] and [scriptVideo] only when voice_conds or a face is missing. */
+    fun build(session: String, photo: File?, scriptVideo: File?): List<String> {
+        val b = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("session_id", session)
+        photo?.let { b.addFormDataPart("photo", "photo.jpg", fileBody(it, "image/jpeg")) }
+        scriptVideo?.let { b.addFormDataPart("script_video", "script.mp4", fileBody(it, "video/mp4")) }
+        http.newCall(req("/build").post(b.build()).build()).execute().use { r ->
+            if (r.code == 422) throw UnderAgeException()
+            if (!r.isSuccessful) throw SpeakHttpException(r.code, r.body?.string().orEmpty())
+            return missing(JsonParser.parseString(r.body!!.string()).asJsonObject)
+        }
+    }
+
+    data class Built(val status: SetupStatus, val items: Map<String, String>)
+
+    fun buildStatus(session: String): Built? = runCatching {
+        http.newCall(req("/build/$session").get().build()).execute().use { r ->
+            if (!r.isSuccessful) return null
+            val o = JsonParser.parseString(r.body!!.string()).asJsonObject
+            val clips = o.getAsJsonObject("clips")?.entrySet()?.associate { (tl, v) -> tl to v.asJsonObject.entrySet().associate { (k, u) -> k to u.asString } } ?: emptyMap()
+            val items = o.getAsJsonObject("items")?.entrySet()?.associate { (k, u) -> k to u.asString } ?: emptyMap()
+            Built(SetupStatus(o.get("stage").asString, o.get("progress").asDouble, o.get("done").asBoolean,
+                o.get("error")?.takeIf { !it.isJsonNull }?.asString, clips), items)
+        }
+    }.getOrNull()
+
+    /** PC-6: everything of the session goes now. */
+    fun closeSession(session: String): Boolean = runCatching {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("session_id", session).build()
+        http.newCall(req("/session/close").post(body).build()).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
+
+    /** True only when the lab answers that it has never heard of [session] (404): a new Colab run, or wiped after 2 h. */
+    fun gone(session: String): Boolean = configured && runCatching {
+        http.newCall(req("/setup/$session").get().build()).execute().use { it.code == 404 }
+    }.getOrDefault(false)
+
     fun status(session: String): SetupStatus? = runCatching {
         http.newCall(req("/setup/$session").get().build()).execute().use { r ->
             if (r.code == 404) return null
@@ -106,21 +193,65 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
     }.getOrNull()
 
     /** Sends the sentences and calls [onLine] for each clip as the lab streams it (NDJSON). */
+    /**
+     * Spec lab-call-stuck-filler LS-1, LS-4: each step logged (no token, no words), the first sentence gets
+     * [SpeakDeadlines.FIRST_MS] and each later one [SpeakDeadlines.NEXT_MS] (a watchdog cancels the call), an HTTP error
+     * is thrown with its code and body, and a line that carries {stage, error} is handed on with [SpokenLine.error].
+     */
     fun speak(session: String, timeline: String, sentences: List<String>, onLine: (SpokenLine) -> Unit) {
         val body = JsonObject().apply {
             addProperty("session_id", session); addProperty("timeline", timeline)
             add("sentences", JsonArray().apply { sentences.forEach { add(it) } })
         }.toString().toRequestBody(jsonType)
-        http.newCall(req("/speak").post(body).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("speak HTTP ${r.code}")
-            val src = r.body!!.source()
-            while (!src.exhausted()) {
-                val line = src.readUtf8Line() ?: break
-                if (line.isBlank()) continue
-                val o = JsonParser.parseString(line).asJsonObject
-                if (o.get("done")?.asBoolean == true) break
-                onLine(SpokenLine(o.get("index").asInt, o.get("text").asString, o.get("url")?.takeIf { !it.isJsonNull }?.asString, o.get("lipsync").asBoolean))
+        LabLog.i("speak", "POST ${LabLog.mask(url("/speak"))} token=${if (appToken.isBlank()) "missing" else "set(masked)"} session=${session.take(6)}\u2026 timeline=$timeline sentences=${sentences.size} chars=${sentences.sumOf { it.length }}")
+        val call = http.newBuilder().readTimeout(SpeakDeadlines.FIRST_MS, TimeUnit.MILLISECONDS).build().newCall(req("/speak").post(body).build())
+        // The watchdog: the next line must arrive before its deadline, else the call is cancelled.
+        val waitingFor = java.util.concurrent.atomic.AtomicInteger(0)
+        val deadline = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() + SpeakDeadlines.forLine(0))
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        val dog = Thread({
+            try {
+                while (true) {
+                    Thread.sleep(500)
+                    if (System.currentTimeMillis() > deadline.get()) { timedOut.set(true); call.cancel(); break }
+                }
+            } catch (_: InterruptedException) { }
+        }, "lab-speak-watchdog").apply { isDaemon = true; start() }
+        try {
+            call.execute().use { r ->
+                if (!r.isSuccessful) {
+                    val text = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
+                    LabLog.i("speak", "HTTP ${r.code} body=${text.take(160)}")
+                    throw SpeakHttpException(r.code, text)
+                }
+                LabLog.i("speak", "HTTP ${r.code}, streaming")
+                val src = r.body!!.source()
+                while (!src.exhausted()) {
+                    val line = src.readUtf8Line() ?: break
+                    if (line.isBlank()) continue
+                    val o = JsonParser.parseString(line).asJsonObject
+                    if (o.get("done")?.asBoolean == true) { LabLog.i("speak", "done"); break }
+                    val i = o.get("index").asInt
+                    val err = o.getAsJsonObject("error")
+                    val spoken = SpokenLine(i, o.get("text").asString, o.get("url")?.takeIf { !it.isJsonNull }?.asString, o.get("lipsync").asBoolean,
+                        o.get("words")?.takeIf { it.isJsonArray }?.toString(),
+                        err?.let { "${it.get("stage")?.asString ?: "unknown"}: ${it.get("error")?.asString ?: ""}" })
+                    LabLog.i("speak", "line $i: url=${if (spoken.url != null) "yes" else "none"} lipsync=${spoken.lipsync}" + (spoken.error?.let { " error=$it" } ?: ""))
+                    waitingFor.set(i + 1)
+                    deadline.set(System.currentTimeMillis() + SpeakDeadlines.forLine(i + 1))
+                    onLine(spoken)
+                }
             }
+        } catch (e: IOException) {
+            if (timedOut.get()) {
+                val i = waitingFor.get()
+                LabLog.i("speak", "timeout waiting for sentence $i")
+                throw SpeakTimeoutException(i, SpeakDeadlines.forLine(i))
+            }
+            if (e !is SpeakHttpException) LabLog.i("speak", "failed: ${e.javaClass.simpleName} ${e.message?.take(120) ?: ""}")
+            throw e
+        } finally {
+            dog.interrupt()
         }
     }
 

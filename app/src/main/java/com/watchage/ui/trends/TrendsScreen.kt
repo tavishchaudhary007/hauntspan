@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,14 +37,13 @@ import com.watchage.engine.MetricKeys
 import com.watchage.engine.MetricSeriesBuilder
 import com.watchage.engine.NightSignals
 import com.watchage.ui.components.AgeBandChart
-import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.HauntedCard
 import com.watchage.ui.components.MetricCatalog
 import com.watchage.ui.components.MetricLineChart
 import com.watchage.ui.components.NightMarkerStrip
 import com.watchage.ui.components.PaceGauge
 import com.watchage.ui.components.rayBackdrop
 import com.watchage.ui.trends.monster.StitchedMonsterSection
-import com.watchage.ui.trends.requiem.RequiemV2Card
 import com.watchage.ui.theme.Premium
 import com.watchage.ui.theme.PremiumType
 
@@ -49,32 +51,38 @@ private val RANGES = listOf(7, 30, 90)
 
 /** Age over time with its range, the pace dial, and a chart per metric with ghost and flicker nights marked. */
 @Composable
-fun TrendsScreen(onOpenMetric: (String) -> Unit = {}, onHaunt: () -> Unit = {}, viewModel: TrendsViewModel = hiltViewModel()) {
+fun TrendsScreen(onOpenMetric: (String) -> Unit = {}, onHaunt: () -> Unit = {}, onOpenRequiem: () -> Unit = {}, viewModel: TrendsViewModel = hiltViewModel()) {
     val ui by viewModel.ui.collectAsState()
     var metricKey by remember { mutableStateOf(MetricKeys.SLEEP_DURATION) }
     var days by remember { mutableIntStateOf(RANGES[1]) }
+    // The page stays hidden until the monster and its collage can draw (user request), then fades in quickly.
+    // A short cap, so a slow phone never leaves the page blank.
+    var monsterReady by remember { mutableStateOf(com.watchage.ui.trends.monster.monsterArtCached()) }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(2500); monsterReady = true }
+    val pageAlpha by androidx.compose.animation.core.animateFloatAsState(if (monsterReady) 1f else 0f, androidx.compose.animation.core.tween(150), label = "trends_in")
 
     Column(
         Modifier
             .fillMaxSize()
             // Pumpkin-stage purple over the whole page (spec stitched-monster v6), fixed behind the scroll.
-            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(com.watchage.ui.house.stage.StageBackdrop, androidx.compose.ui.graphics.Color(0xFF1B1021))))
+            .background(androidx.compose.ui.graphics.Color(0xFF2A162C))
+            .graphicsLayer { alpha = pageAlpha }
             .verticalScroll(rememberScrollState())
-            .padding(16.dp)
             // Room for the floating glass bar
             .padding(LocalBottomBarPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Trends", style = PremiumType.Title)
-
-        // Stitched Monster at the top, above the age chart (spec stitched-monster).
-        StitchedMonsterSection(onOpenMetric = onOpenMetric)
+        // The collage runs edge to edge from the very top, with the title drawn over it.
+        StitchedMonsterSection(onOpenMetric = onOpenMetric, header = { Text("Trends", style = PremiumType.Title) }, onReady = { monsterReady = true })
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
         // Heartbeat Requiem: last night as music, below the monster (spec heartbeat-requiem).
-        RequiemV2Card()
+        // Heartbeat Requiem: a fixed-height doorway; the player has its own screen (spec requiem-screen-cls RQ-1).
+        com.watchage.ui.trends.requiem.RequiemDoorway(onOpen = onOpenRequiem)
+        com.watchage.ui.trends.requiem.NightHeartCard(age = ui.age)
         com.watchage.ui.trends.ghosts.HauntButton(onClick = onHaunt)
 
-        GlassCard(Modifier.fillMaxWidth()) {
+        HauntedCard(Modifier.fillMaxWidth()) {
             Text("EQUIVALENT AGE", style = PremiumType.Section)
             Spacer(Modifier.height(8.dp))
             if (ui.agePoints.count { it.age != null } >= 2) {
@@ -89,7 +97,7 @@ fun TrendsScreen(onOpenMetric: (String) -> Unit = {}, onHaunt: () -> Unit = {}, 
             }
         }
 
-        GlassCard(Modifier.fillMaxWidth()) {
+        HauntedCard(Modifier.fillMaxWidth()) {
             Text("PACE OF AGEING", style = PremiumType.Section)
             PaceGauge(ui.pace)
             Text(
@@ -98,7 +106,7 @@ fun TrendsScreen(onOpenMetric: (String) -> Unit = {}, onHaunt: () -> Unit = {}, 
             )
         }
 
-        GlassCard(Modifier.fillMaxWidth()) {
+        HauntedCard(Modifier.fillMaxWidth()) {
             Text("METRIC HISTORY", style = PremiumType.Section)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -120,7 +128,8 @@ fun TrendsScreen(onOpenMetric: (String) -> Unit = {}, onHaunt: () -> Unit = {}, 
                     sparse = series.sparse,
                     target = info.target(ui.age),
                     color = Premium.Lamp,
-                    format = { info.format(it) }
+                    format = { info.format(it) },
+                    unit = info.unit
                 )
             } else {
                 Text(
@@ -141,6 +150,7 @@ fun TrendsScreen(onOpenMetric: (String) -> Unit = {}, onHaunt: () -> Unit = {}, 
                     "(heart-rate spikes or a high sleeping heart rate). Ghost nights are only stored for recent nights.",
                 style = PremiumType.Small
             )
+        }
         }
     }
 }

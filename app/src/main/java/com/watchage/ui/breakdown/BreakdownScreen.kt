@@ -34,7 +34,10 @@ import com.watchage.Evidence
 import com.watchage.engine.AgeResult
 import com.watchage.engine.MetricSeriesBuilder
 import com.watchage.engine.MetricValue
-import com.watchage.ui.components.GlassCard
+import com.watchage.ui.components.HauntedCard
+import com.watchage.ui.components.HauntedStyle
+import com.watchage.ui.components.PotionBar
+import com.watchage.ui.trends.monster.rememberMonsterStill
 import com.watchage.ui.components.MetricCatalog
 import com.watchage.ui.components.MetricInfo
 import com.watchage.ui.components.StateChip
@@ -87,7 +90,7 @@ fun BreakdownScreen(
             CircularProgressIndicator(color = Premium.Lamp, modifier = Modifier.align(Alignment.CenterHorizontally))
         } else {
             if (result is AgeResult.Insufficient) {
-                GlassCard(Modifier.fillMaxWidth()) {
+                HauntedCard(Modifier.fillMaxWidth()) {
                     Text("CALIBRATING", style = PremiumType.Section)
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -116,18 +119,24 @@ private fun MetricBreakdownCard(
     age: Double,
     onClick: () -> Unit
 ) {
-    GlassCard(Modifier.fillMaxWidth(), onClick = onClick) {
+    HauntedCard(Modifier.fillMaxWidth(), onClick = onClick, state = years?.let { MetricState.forYears(it) }) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+            androidx.compose.material3.Icon(
+                com.watchage.ui.components.HauntedGlyphs.forMetric(info.key), contentDescription = null,
+                tint = years?.let { MetricState.forYears(it).color } ?: Premium.TextSecondary,
+                modifier = Modifier.padding(top = 2.dp, end = 10.dp).width(22.dp).height(22.dp)
+            )
             Column(Modifier.weight(1f)) {
-                Text(info.room.uppercase(), style = PremiumType.Section)
+                Text(info.room.uppercase(), style = PremiumType.Section.copy(color = years?.let { MetricState.forYears(it).color } ?: Premium.TextSecondary))
                 Text(info.name, style = PremiumType.Body.copy(color = Premium.TextPrimary))
             }
             years?.let { StateChip(MetricState.forYears(it)) }
+            Text("\u203A", style = PremiumType.NumberSmall.copy(color = Premium.TextMuted), modifier = Modifier.padding(start = 6.dp))
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(info.format(value.value), style = PremiumType.Number)
+                Text(info.format(value.value), style = PremiumType.Number.copy(shadow = androidx.compose.ui.graphics.Shadow(HauntedStyle.Ember.copy(alpha = HauntedStyle.EMBER_ALPHA), Offset.Zero, 8f)))
                 if (value.value != null && info.unit.isNotEmpty()) {
                     Spacer(Modifier.width(4.dp))
                     Text(info.unit, style = PremiumType.Small, modifier = Modifier.padding(bottom = 4.dp))
@@ -167,23 +176,11 @@ internal fun MetricNotes(value: MetricValue) {
 internal fun MetricBar(info: MetricInfo, value: Double, age: Double, modifier: Modifier = Modifier) {
     val position = info.barPosition(value)
     val target = info.barPosition(info.target(age))
-    Canvas(
+    PotionBar(
+        position, target, info.key.hashCode(), rememberMonsterStill(),
+        "${info.name} sits ${(position * PERCENT).toInt()} percent of the way from unhealthy to healthy",
         modifier
-            .fillMaxWidth()
-            .height(16.dp)
-            .semantics { contentDescription = "${info.name} sits ${(position * PERCENT).toInt()} percent of the way from unhealthy to healthy" }
-    ) {
-        val barH = 8.dp.toPx()
-        val top = (size.height - barH) / 2f
-        drawRoundRect(
-            Brush.horizontalGradient(listOf(Premium.Bad, Premium.Okay, Premium.Good)),
-            Offset(0f, top), Size(size.width, barH), CornerRadius(barH / 2f), alpha = 0.55f
-        )
-        val tx = size.width * target
-        drawLine(Premium.TextPrimary.copy(alpha = 0.7f), Offset(tx, top - 3f), Offset(tx, top + barH + 3f), strokeWidth = 2f)
-        drawCircle(Premium.TextPrimary, 7.dp.toPx() / 2f + 2f, Offset(size.width * position, size.height / 2f))
-        drawCircle(Premium.Void, 7.dp.toPx() / 2f - 1f, Offset(size.width * position, size.height / 2f))
-    }
+    )
 }
 
 private const val PERCENT = 100

@@ -11,6 +11,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.watchage.ui.trends.monster.rememberMonsterStill
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -22,8 +30,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.watchage.Evidence
@@ -51,7 +57,7 @@ private fun DrawScope.yAt(v: Double, lo: Double, hi: Double): Float {
     return size.height - PAD - ((v - lo) / span).toFloat() * (size.height - 2 * PAD)
 }
 
-/** Line chart of one value per day. Gaps stay gaps. Sparse series are dots. */
+/** Line chart of one value per day. Gaps stay gaps. Sparse series are dots. Cobweb grid, scrub and TalkBack points (HC-3/4/5). */
 @Composable
 fun MetricLineChart(
     points: List<SeriesPoint>,
@@ -59,7 +65,8 @@ fun MetricLineChart(
     target: Double?,
     color: Color,
     format: (Double) -> String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    unit: String = ""
 ) {
     val values = points.mapNotNull { it.value }
     val lo = (values + listOfNotNull(target)).minOrNull() ?: 0.0
@@ -68,47 +75,64 @@ fun MetricLineChart(
     val axisLo = lo - pad
     val axisHi = hi + pad
     val desc = "Chart over ${points.size} days, from ${format(values.firstOrNull() ?: 0.0)} to ${format(values.lastOrNull() ?: 0.0)}"
+    val still = rememberMonsterStill()
+    val scrub = rememberScrubState()
+    var widthPx by remember { mutableFloatStateOf(0f) }
+    val n = points.size
+    val unitText = if (unit.isBlank()) "" else " ${unit.trim()}"
+    val labels = remember(points, unitText) { points.map { p -> "${p.date.format(dayFormat)}, ${p.value?.let { format(it) + unitText } ?: "no data"}" } }
 
     Column(modifier) {
-        Box(Modifier.fillMaxWidth().height(160.dp).semantics { contentDescription = desc }) {
+        Box(
+            Modifier.fillMaxWidth().height(160.dp)
+                .onSizeChanged { widthPx = it.width.toFloat() }
+                .chartSemantics(desc, labels) { scrub.index = it }
+                .scrubbable(scrub, { List(n) { xAtW(it, n, widthPx) } }, { points.getOrNull(it)?.value != null }, still)
+        ) {
             Canvas(Modifier.fillMaxSize()) {
+                cobwebGrid(4, PAD, size.width - PAD, PAD, size.height - PAD)
+                val sel = scrub.index
+                val a = scrub.alpha.value
+                val dim = if (sel >= 0) 1f - (1f - HauntedPalette.DIM) * a else 1f
                 if (target != null) {
                     val y = yAt(target, axisLo, axisHi)
                     drawLine(
-                        Premium.TextMuted.copy(alpha = 0.6f), Offset(PAD, y), Offset(size.width - PAD, y),
+                        Premium.TextMuted.copy(alpha = 0.6f * dim), Offset(PAD, y), Offset(size.width - PAD, y),
                         strokeWidth = 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(TARGET_DASH, TARGET_DASH))
                     )
                 }
-                val n = points.size
                 if (!sparse) {
                     var path: Path? = null
-                    val fill = Path()
+                    fun flush() { path?.let { drawPath(it, color.copy(alpha = 0.16f * dim), style = Stroke(LINE_WIDTH * 3.5f, cap = StrokeCap.Round)); drawPath(it, color.copy(alpha = dim), style = Stroke(LINE_WIDTH, cap = StrokeCap.Round)) } }
                     points.forEachIndexed { i, p ->
                         val v = p.value
-                        if (v == null) {
-                            path?.let { drawPath(it, color, style = Stroke(LINE_WIDTH, cap = StrokeCap.Round)) }
-                            path = null
-                        } else {
-                            val x = xAt(i, n)
-                            val y = yAt(v, axisLo, axisHi)
+                        if (v == null) { flush(); path = null } else {
+                            val x = xAt(i, n); val y = yAt(v, axisLo, axisHi)
                             if (path == null) path = Path().apply { moveTo(x, y) } else path!!.lineTo(x, y)
                         }
                     }
-                    path?.let { drawPath(it, color, style = Stroke(LINE_WIDTH, cap = StrokeCap.Round)) }
-                    fill.reset()
+                    flush()
                 }
                 var prev: Offset? = null
                 points.forEachIndexed { i, p ->
                     val v = p.value ?: return@forEachIndexed
                     val o = Offset(xAt(i, n), yAt(v, axisLo, axisHi))
                     if (sparse) {
-                        prev?.let { drawLine(color.copy(alpha = 0.35f), it, o, strokeWidth = 2f) }
-                        drawCircle(color, DOT_RADIUS, o)
+                        prev?.let { drawLine(color.copy(alpha = 0.35f * dim), it, o, strokeWidth = 2f) }
+                        drawCircle(color.copy(alpha = dim), DOT_RADIUS, o)
                         prev = o
                     }
                 }
                 points.indexOfLast { it.value != null }.takeIf { it >= 0 }?.let { i ->
-                    drawCircle(color, DOT_RADIUS + 2f, Offset(xAt(i, n), yAt(points[i].value!!, axisLo, axisHi)))
+                    drawCircle(color.copy(alpha = 0.22f * dim), DOT_RADIUS + 7f, Offset(xAt(i, n), yAt(points[i].value!!, axisLo, axisHi)))
+                    drawCircle(color.copy(alpha = dim), DOT_RADIUS + 2f, Offset(xAt(i, n), yAt(points[i].value!!, axisLo, axisHi)))
+                }
+                val sp = points.getOrNull(sel)
+                if (sp?.value != null) {
+                    val x = xAt(sel, n); val y = yAt(sp.value, axisLo, axisHi)
+                    lantern(x, PAD, size.height - PAD, a)
+                    drawCircle(color.copy(alpha = a), DOT_RADIUS + 3f, Offset(x, y))
+                    tooltip(listOf(sp.date.format(dayFormat), format(sp.value) + unitText), x, PAD, a, 12.dp.toPx())
                 }
             }
             Text(format(hi), style = PremiumType.ChartLabel, modifier = Modifier.align(Alignment.TopStart))
@@ -117,6 +141,9 @@ fun MetricLineChart(
         DateRow(points.firstOrNull()?.date, points.lastOrNull()?.date)
     }
 }
+
+private fun xAtW(index: Int, count: Int, width: Float): Float =
+    if (count <= 1) width / 2f else PAD + (width - 2 * PAD) * index / (count - 1)
 
 @Composable
 private fun DateRow(start: LocalDate?, end: LocalDate?) {
@@ -127,7 +154,7 @@ private fun DateRow(start: LocalDate?, end: LocalDate?) {
     }
 }
 
-/** Weekly age line with the likely range as a soft band. */
+/** Weekly age line with the likely range as a soft band. Cobweb grid, scrub and TalkBack points (HC-3/4/5). */
 @Composable
 fun AgeBandChart(points: List<AgePoint>, modifier: Modifier = Modifier) {
     val ages = points.mapNotNull { it.age }
@@ -135,11 +162,27 @@ fun AgeBandChart(points: List<AgePoint>, modifier: Modifier = Modifier) {
     val lo = (all.minOrNull() ?: 0.0) - 1.0
     val hi = (all.maxOrNull() ?: 1.0) + 1.0
     val desc = "Weekly age over ${points.size} days, now ${"%.0f".format(ages.lastOrNull() ?: 0.0)}"
+    val still = rememberMonsterStill()
+    val scrub = rememberScrubState()
+    var widthPx by remember { mutableFloatStateOf(0f) }
+    val n = points.size
+    fun rangeText(p: AgePoint) = if (p.low != null && p.high != null) "likely ${"%.0f".format(p.low)} to ${"%.0f".format(p.high)}" else ""
+    val labels = remember(points) {
+        points.map { p -> "${p.date.format(dayFormat)}, " + (p.age?.let { "age ${"%.1f".format(it)}" + rangeText(p).let { r -> if (r.isEmpty()) "" else ", $r" } } ?: "no data") }
+    }
 
     Column(modifier) {
-        Box(Modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = desc }) {
+        Box(
+            Modifier.fillMaxWidth().height(180.dp)
+                .onSizeChanged { widthPx = it.width.toFloat() }
+                .chartSemantics(desc, labels) { scrub.index = it }
+                .scrubbable(scrub, { List(n) { xAtW(it, n, widthPx) } }, { points.getOrNull(it)?.age != null }, still)
+        ) {
             Canvas(Modifier.fillMaxSize()) {
-                val n = points.size
+                cobwebGrid(4, PAD, size.width - PAD, PAD, size.height - PAD)
+                val sel = scrub.index
+                val a = scrub.alpha.value
+                val dim = if (sel >= 0) 1f - (1f - HauntedPalette.DIM) * a else 1f
                 val band = Path()
                 val withRange = points.withIndex().filter { it.value.low != null && it.value.high != null }
                 if (withRange.size >= 2) {
@@ -149,18 +192,28 @@ fun AgeBandChart(points: List<AgePoint>, modifier: Modifier = Modifier) {
                     }
                     withRange.reversed().forEach { (i, p) -> band.lineTo(xAt(i, n), yAt(p.low!!, lo, hi)) }
                     band.close()
-                    drawPath(band, Brush.verticalGradient(listOf(Premium.Lamp.copy(alpha = 0.28f), Premium.Lamp.copy(alpha = 0.08f))))
+                    drawPath(band, Brush.verticalGradient(listOf(Premium.Lamp.copy(alpha = 0.28f * dim), Premium.Lamp.copy(alpha = 0.08f * dim))))
                 }
                 val line = Path()
                 var started = false
                 points.forEachIndexed { i, p ->
-                    val a = p.age ?: return@forEachIndexed
-                    val o = Offset(xAt(i, n), yAt(a, lo, hi))
+                    val v = p.age ?: return@forEachIndexed
+                    val o = Offset(xAt(i, n), yAt(v, lo, hi))
                     if (!started) { line.moveTo(o.x, o.y); started = true } else line.lineTo(o.x, o.y)
                 }
-                if (started) drawPath(line, Premium.Lamp, style = Stroke(LINE_WIDTH, cap = StrokeCap.Round))
+                if (started) {
+                    drawPath(line, Premium.Lamp.copy(alpha = 0.16f * dim), style = Stroke(LINE_WIDTH * 3.5f, cap = StrokeCap.Round))
+                    drawPath(line, Premium.Lamp.copy(alpha = dim), style = Stroke(LINE_WIDTH, cap = StrokeCap.Round))
+                }
                 points.indexOfLast { it.age != null }.takeIf { it >= 0 }?.let { i ->
-                    drawCircle(Premium.TextPrimary, DOT_RADIUS + 2f, Offset(xAt(i, n), yAt(points[i].age!!, lo, hi)))
+                    drawCircle(Premium.TextPrimary.copy(alpha = dim), DOT_RADIUS + 2f, Offset(xAt(i, n), yAt(points[i].age!!, lo, hi)))
+                }
+                val sp = points.getOrNull(sel)
+                if (sp?.age != null) {
+                    val x = xAt(sel, n)
+                    lantern(x, PAD, size.height - PAD, a)
+                    drawCircle(Premium.Lamp.copy(alpha = a), DOT_RADIUS + 3f, Offset(x, yAt(sp.age, lo, hi)))
+                    tooltip(listOfNotNull(sp.date.format(dayFormat), "Age ${"%.1f".format(sp.age)}", rangeText(sp).ifEmpty { null }), x, PAD, a, 12.dp.toPx())
                 }
             }
             Text("%.0f".format(hi), style = PremiumType.ChartLabel, modifier = Modifier.align(Alignment.TopStart))
