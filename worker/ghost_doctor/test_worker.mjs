@@ -166,7 +166,7 @@ const tests = {
     geminiCalls = []; logs.length = 0;
     geminiReply = () => ({ ok: true, json: { name: "auth_tokens/abc123" } });
     const r = await call(req({ action: "live_token" }));
-    assert.deepEqual(r, { status: 200, body: { token: "auth_tokens/abc123", expiresInSeconds: 480, model: "models/gemini-3.8-live" } });
+    assert.deepEqual(r, { status: 200, body: { token: "auth_tokens/abc123", expiresInSeconds: 480, model: "models/gemini-4-live" } });
     const c = geminiCalls[0];
     assert.equal(c.url, "https://generativelanguage.googleapis.com/v1beta/auth_tokens");
     assert.equal(c.headers["x-goog-api-key"], "fake-key");
@@ -175,9 +175,26 @@ const tests = {
     const life = (Date.parse(c.body.expireTime) - Date.now()) / 1000;
     assert.ok(life > 400 && life <= 480, "a few minutes");
     assert.ok((Date.parse(c.body.newSessionExpireTime) - Date.now()) / 1000 <= 60);
-    assert.equal(c.body.bidiGenerateContentSetup.model, "models/gemini-3.8-live");
+    assert.equal(c.body.bidiGenerateContentSetup.model, "models/gemini-4-live");
+    assert.ok(!JSON.stringify(c.body).includes("thinking"), "thinking_level stays unset");
     assert.deepEqual(c.body.bidiGenerateContentSetup.generationConfig.responseModalities, ["AUDIO"]);
     assert.equal(c.body.fieldMask, "model,generationConfig");
+    assert.equal(logs.length, 0, "nothing logged");
+  },
+  async "live_token fallback: a token locked to gemini-3.8-live, and the model is never taken from the request"() {
+    geminiCalls = []; logs.length = 0;
+    geminiReply = () => ({ ok: true, json: { name: "auth_tokens/old123" } });
+    const r = await call(req({ action: "live_token", fallback: true }));
+    assert.deepEqual(r, { status: 200, body: { token: "auth_tokens/old123", expiresInSeconds: 480, model: "models/gemini-3.8-live" } });
+    assert.equal(geminiCalls[0].body.bidiGenerateContentSetup.model, "models/gemini-3.8-live");
+    assert.equal(geminiCalls[0].body.fieldMask, "model,generationConfig");
+    // Only the boolean true counts; a model name, a string or a number never changes the model.
+    for (const extra of [{ model: "models/anything" }, { fallback: "true" }, { fallback: 1 }, { fallback: false, model: "models/gemini-3.8-live" }]) {
+      geminiCalls = [];
+      const x = await call(req({ action: "live_token", ...extra }));
+      assert.equal(x.body.model, "models/gemini-4-live", JSON.stringify(extra));
+      assert.equal(geminiCalls[0].body.bidiGenerateContentSetup.model, "models/gemini-4-live");
+    }
     assert.equal(logs.length, 0, "nothing logged");
   },
   async "live_token: failure is 502 and logs no token or key"() {

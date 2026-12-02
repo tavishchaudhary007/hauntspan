@@ -12,8 +12,13 @@ import java.util.Locale
 
 /** Every Live call number in one place (spec future-self-call FS-5). */
 object LiveConstants {
-    /** Current free-tier Live model id (Google's ephemeral token docs, 30 Nov 2026). */
-    const val MODEL = "models/gemini-3.8-live"
+    /**
+     * The Live model of both Future Self calls (spec gemini-4-live-upgrade; free tier, released 2 Dec 2026). The ephemeral
+     * token pins the model on the Worker side; this is what the setup message names, the same one.
+     */
+    const val MODEL = "models/gemini-4-live"
+    /** The one retry when [MODEL] fails before setup completes (its token comes from the Worker with `fallback`). */
+    const val FALLBACK_MODEL = "models/gemini-3.8-live"
     /** Prebuilt voice described by Google as "mature"; chosen to sound older and warmer. */
     const val VOICE = "Gacrux"
     const val CALL_MS = 3 * 60_000L
@@ -73,6 +78,8 @@ interface LiveSocketListener {
     fun onOpen(socket: LiveSocket)
     fun onMessage(text: String)
     fun onClosed(failed: Boolean)
+    /** The close code (OkHttp), just before [onClosed]; 0 when there was none. Only the number is ever logged. */
+    fun onCloseCode(code: Int) {}
 }
 
 fun interface LiveConnector {
@@ -92,6 +99,29 @@ interface LiveEvents {
     fun onText(text: String) {}
     /** The model finished its turn. */
     fun onTurnComplete() {}
+    /**
+     * Which Live model this session is using (spec gemini-4-live-upgrade GL-3): [fallbackReason] is null for the primary
+     * model, else why the retry fired ("setup_error", "socket_closed"), with only the stage and a close code. Never a token.
+     */
+    fun onModel(model: String, fallbackReason: String?) {}
+}
+
+/** GL-2: one retry on the older model, only when the primary has not finished its setup. Pure, unit tested. */
+class ModelFallback {
+    var tried = false
+        private set
+
+    /** The session dropped or closed. True: retry once on [LiveConstants.FALLBACK_MODEL] now. */
+    fun shouldRetry(setupDone: Boolean, haveFallback: Boolean): Boolean {
+        if (tried || setupDone || !haveFallback) return false
+        tried = true
+        return true
+    }
+
+    companion object {
+        /** The fixed words for the log: a close code of 1007 (bad voice or setup) is a setup error, else an early close. */
+        fun reason(code: Int): String = if (code == 1007 || code == 1008 || code == 4000 || code == 4004) "setup_error" else "socket_closed"
+    }
 }
 
 enum class LiveState { CONNECTING, LIVE, RECONNECTING, ENDED }
@@ -104,7 +134,7 @@ enum class EndReason { USER, TIME, DROPPED, FAILED }
  * caller, so the logic runs the same with a fake socket in tests.
  */
 class LiveSession(
-    private val connector: LiveConnector,
+    private var connector: LiveConnector,
     private val registry: ToolRegistry,
     private var look: TimelineLook,
     private val events: LiveEvents,
@@ -113,9 +143,19 @@ class LiveSession(
      * user's own voice. The token must be minted with modality TEXT.
      */
     private val textMode: Boolean = false,
+    /**
+     * The one retry (spec gemini-4-live-upgrade GL-2): a connector made from a token for [LiveConstants.FALLBACK_MODEL],
+     * or null. Called off the socket thread, only when the primary model fails before setup completes.
+     */
+    private val fallbackConnector: (suspend () -> LiveConnector?)? = null,
     /** Runs a suspend tool call off the socket thread and calls back with the result. */
     private val runTool: (suspend () -> Unit) -> Unit
 ) {
+    /** The model this session is on: the primary, or the fallback after the one retry. */
+    @Volatile var model: String = LiveConstants.MODEL
+        private set
+    private val modelFallback = ModelFallback()
+    private var lastCloseCode = 0
     /** The other future, so one session can speak as either self (FSV2-2.9). */
     var other: TimelineLook? = null
     private var socket: LiveSocket? = null
@@ -131,9 +171,9 @@ class LiveSession(
 
     fun setup(handle: String?): JsonObject = JsonObject().apply {
         add("setup", JsonObject().apply {
-            addProperty("model", LiveConstants.MODEL)
-            // gemini-3.8-live only answers in AUDIO (TEXT is refused, checked live 30 Nov 2026), so text
-            // mode also asks for audio and takes the reply from the output transcription.
+            addProperty("model", model)
+            // The Live models answer in AUDIO (TEXT was refused by gemini-3.8-live, checked 30 Nov 2026; not re-checked on
+            // gemini-4-live), so text mode also asks for audio and takes the reply from the output transcription.
             add("generationConfig", JsonObject().apply {
                 add("responseModalities", JsonArray().apply { add("AUDIO") })
                 add("speechConfig", JsonObject().apply {
@@ -154,12 +194,13 @@ class LiveSession(
         })
     }
 
-    fun start() { open() }
+    fun start() { events.onModel(model, null); open() }
 
     private fun open() {
         val listener = object : LiveSocketListener {
             override fun onOpen(socket: LiveSocket) { this@LiveSession.socket = socket; socket.send(setup(resumeHandle).toString()) }
             override fun onMessage(text: String) = handle(text)
+            override fun onCloseCode(code: Int) { lastCloseCode = code }
             override fun onClosed(failed: Boolean) = dropped()
         }
         socket = connector.connect(listener)
@@ -282,6 +323,24 @@ class LiveSession(
 
     private fun dropped() {
         if (state == LiveState.ENDED) return
+        // GL-2: the primary model failed before its setup completed: one retry on the older model, then today's behaviour.
+        if (state == LiveState.CONNECTING && model == LiveConstants.MODEL && fallbackConnector != null &&
+            modelFallback.shouldRetry(setupDone = false, haveFallback = true)) {
+            val why = ModelFallback.reason(lastCloseCode)
+            runTool {
+                val c = runCatching { fallbackConnector?.invoke() }.getOrNull()
+                if (c == null || state == LiveState.ENDED) {
+                    events.onModel(LiveConstants.FALLBACK_MODEL, "$why, no fallback token")
+                    if (state != LiveState.ENDED) end(EndReason.FAILED)
+                } else {
+                    connector = c
+                    model = LiveConstants.FALLBACK_MODEL
+                    events.onModel(model, why)
+                    open()
+                }
+            }
+            return
+        }
         if (resumes < LiveConstants.MAX_RESUMES && resumeHandle != null) {
             resumes++
             setState(LiveState.RECONNECTING)

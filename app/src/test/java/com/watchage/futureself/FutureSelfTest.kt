@@ -266,7 +266,7 @@ class FutureSelfTest {
         val h = Harness(); h.open()
         val s = h.sent()
         val setup = s[0].getAsJsonObject("setup")
-        assertEquals("models/gemini-3.8-live", setup.get("model").asString)
+        assertEquals(LiveConstants.MODEL, setup.get("model").asString)
         assertEquals(7, setup.getAsJsonArray("tools")[0].asJsonObject.getAsJsonArray("functionDeclarations").size())
         assertTrue(setup.has("inputAudioTranscription") && setup.has("outputAudioTranscription"))
         assertTrue(setup.getAsJsonObject("systemInstruction").toString().contains("Every number"))

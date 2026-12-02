@@ -441,7 +441,8 @@ class LabController(
             }
             requestFocus()
             voice = OfflineVoice(context, media = true) { }
-            // Audio token: gemini-3.8-live refuses TEXT output; the reply comes from its transcript.
+            // Audio token (the model is the token's, spec gemini-4-live-upgrade): the Live model only answers in audio, so
+            // the reply comes from its transcript.
             LabLog.i("worker", "live token requested")
             val token = withContext(Dispatchers.IO) { ghost.liveToken() }
             LabLog.i("worker", if (token == null) "live token FAILED (see GhostDoctorClient warning)" else "live token received (masked)")
@@ -450,7 +451,9 @@ class LabController(
                 if (demo) { set { it.copy(callState = LiveState.LIVE, notice = "Demo call: tap a question.") }; startDemoTimer(); return@launch }
                 set { it.copy(callState = LiveState.ENDED, notice = LivePrompts.TOKEN_FAILED) }; return@launch
             }
-            val s = LiveSession(OkHttpLiveConnector(ghost.http, token), reg, look, events, textMode = true) { block -> scope.launch(Dispatchers.Default) { block() } }
+            val s = LiveSession(OkHttpLiveConnector(ghost.http, token), reg, look, events, textMode = true,
+                fallbackConnector = { withContext(Dispatchers.IO) { ghost.liveToken(fallback = true) }?.let { OkHttpLiveConnector(ghost.http, it) } }
+            ) { block -> scope.launch(Dispatchers.Default) { block() } }
             s.other = all.entries.firstOrNull { it.key != start && it.key in ready }?.value
             session = s
             s.start()
@@ -495,6 +498,8 @@ class LabController(
     }
 
     private val events = object : LiveEvents {
+        override fun onModel(model: String, fallbackReason: String?) =
+            LabLog.i("gemini", if (fallbackReason == null) "model $model" else "fallback to $model: $fallbackReason")
         override fun onState(state: LiveState) = set { it.copy(callState = state) }
         override fun onCaption(fromUser: Boolean, text: String) = caption(fromUser, text)
         override fun onText(text: String) { synchronized(reply) { reply.append(text) } }

@@ -29,8 +29,8 @@ class OkHttpLiveConnector(base: OkHttpClient, private val token: String) : LiveC
             override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = listener.onMessage(bytes.utf8())
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(failed = code != 1000)
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = listener.onClosed(failed = true)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { listener.onCloseCode(code); listener.onClosed(failed = code != 1000) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { listener.onCloseCode(response?.code ?: 0); listener.onClosed(failed = true) }
         })
         return wrapper ?: wrap(ws).also { wrapper = it }
     }

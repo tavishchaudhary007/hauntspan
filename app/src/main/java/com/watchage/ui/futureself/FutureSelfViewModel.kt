@@ -353,7 +353,9 @@ class FutureSelfViewModel @Inject constructor(
             val pl = PcmPlayer(LiveConstants.OUTPUT_RATE, ls)
             player = pl
             renderer?.lipSync = ls
-            val s = LiveSession(OkHttpLiveConnector(client.http, token), reg, current(), events) { block -> viewModelScope.launch(Dispatchers.Default) { block() } }
+            val s = LiveSession(OkHttpLiveConnector(client.http, token), reg, current(), events,
+                fallbackConnector = { withContext(Dispatchers.IO) { client.liveToken(fallback = true) }?.let { OkHttpLiveConnector(client.http, it) } }
+            ) { block -> viewModelScope.launch(Dispatchers.Default) { block() } }
             s.other = _ui.value.looks.entries.firstOrNull { it.key != _ui.value.timeline }?.value
             session = s
             s.start()
@@ -380,6 +382,10 @@ class FutureSelfViewModel @Inject constructor(
     }
 
     private val events = object : LiveEvents {
+        override fun onModel(model: String, fallbackReason: String?) {
+            // Spec gemini-4-live-upgrade GL-3: which model, and why the retry fired. Never a token or a key.
+            runCatching { android.util.Log.i("GhostDoctorClient", if (fallbackReason == null) "Live model $model" else "Live fallback to $model: $fallbackReason") }
+        }
         override fun onState(state: LiveState) {
             set { it.copy(callState = state) }
             if (state == LiveState.LIVE) viewModelScope.launch {

@@ -11,7 +11,8 @@
  *        spec ghost-doctor-tools; tools run on the phone, this route only forwards)
  *   POST {action: "live_token"}                                       -> {token, expiresInSeconds, model}
  *        (spec future-self-call: a single-use Gemini Live ephemeral token, locked to model and config;
- *        modality "TEXT" for the realistic call)
+ *        modality "TEXT" for the realistic call; fallback true: a token locked to the older Live model, for the
+ *        one retry of spec gemini-4-live-upgrade. The model is never read from the request)
  *   ANY  /lab/<path> -> LAB_URL/<path> with X-Lab-Token (spec future-self-realistic; known routes only)
  * Secrets also used: env.LAB_URL, env.LAB_TOKEN (the Colab lab; never sent to the app).
  *   Errors -> {error} with the same status codes as the Python code.
@@ -461,12 +462,17 @@ async function handleTools(body, apiKey) {
 // The API key never leaves the Worker. Nothing is logged except the route and error type.
 
 const LIVE_TOKEN_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
-const LIVE_MODEL = "models/gemini-3.8-live";
+// The Live model of both Future Self calls (spec gemini-4-live-upgrade). The token pins it (fieldMask below), so the phone
+// cannot pick one: it can only ask for the fallback token, which is locked to LIVE_FALLBACK_MODEL. thinking_level is left
+// unset on purpose (the fast mode).
+const LIVE_MODEL = "models/gemini-4-live";
+const LIVE_FALLBACK_MODEL = "models/gemini-3.8-live";
 const LIVE_VOICE = "Gacrux";
 const LIVE_TOKEN_LIFE_S = 8 * 60;      // a 5-minute call plus one resume
 const LIVE_NEW_SESSION_S = 60;         // the call must start within a minute
 
-async function handleLiveToken(apiKey, modality) {
+async function handleLiveToken(apiKey, modality, fallback = false) {
+  const model = fallback ? LIVE_FALLBACK_MODEL : LIVE_MODEL;
   const now = Date.now();
   // AUDIO (default): the on-device call speaks with Gemini's voice. TEXT: the realistic call (spec
   // future-self-realistic FR-B.2) gets text only, and the lab speaks it in the user's own cloned voice.
@@ -478,7 +484,7 @@ async function handleLiveToken(apiKey, modality) {
     expireTime: new Date(now + LIVE_TOKEN_LIFE_S * 1000).toISOString(),
     newSessionExpireTime: new Date(now + LIVE_NEW_SESSION_S * 1000).toISOString(),
     bidiGenerateContentSetup: {
-      model: LIVE_MODEL,
+      model,
       generationConfig,
     },
     // These fields come from the token, whatever the phone sends.
@@ -496,7 +502,7 @@ async function handleLiveToken(apiKey, modality) {
     if (!resp.ok) throw new GeminiError(resp.status);
     const data = await resp.json();
     if (!data || typeof data.name !== "string" || !data.name) throw new GeminiError(502, "no_token");
-    return json(200, { token: data.name, expiresInSeconds: LIVE_TOKEN_LIFE_S, model: LIVE_MODEL });
+    return json(200, { token: data.name, expiresInSeconds: LIVE_TOKEN_LIFE_S, model });
   } catch (e) {
     logError("live_token", e);
     return json(502, { error: "token unavailable" });
@@ -622,7 +628,7 @@ export default {
       }
 
       if (body.action === "tools") return await handleTools(body, apiKey);
-      if (body.action === "live_token") return await handleLiveToken(apiKey, body.modality === "TEXT" ? "TEXT" : "AUDIO");
+      if (body.action === "live_token") return await handleLiveToken(apiKey, body.modality === "TEXT" ? "TEXT" : "AUDIO", body.fallback === true);
       if (rawBytes > MAX_BODY_BYTES) return json(413, { error: "Body too large" });
       if (body.action === "chat") return await handleChat(body, apiKey);
       return await handleNarration(body, apiKey);

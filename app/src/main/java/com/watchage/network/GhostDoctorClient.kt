@@ -154,11 +154,14 @@ class GhostDoctorClient @Inject constructor(
         url: String = BuildConfig.GHOST_DOCTOR_URL.trim(),
         token: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim(),
         /** "TEXT" for the realistic call's brain (spec future-self-realistic FR-B.2), else audio. */
-        modality: String = "AUDIO"
+        modality: String = "AUDIO",
+        /** True: a token locked to the older Live model, for the one retry (spec gemini-4-live-upgrade GL-2). */
+        fallback: Boolean = false
     ): String? {
         if (!isUsable(url)) return null
         return try {
-            val body = (if (modality == "TEXT") """{"action":"live_token","modality":"TEXT"}""" else """{"action":"live_token"}""").toRequestBody(json)
+            val extra = if (fallback) ""","fallback":true""" else ""
+            val body = (if (modality == "TEXT") """{"action":"live_token","modality":"TEXT"$extra}""" else """{"action":"live_token"$extra}""").toRequestBody(json)
             val request = Request.Builder().url(url).header(TOKEN_HEADER, token).post(body).build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) { logW("Live token returned HTTP ${response.code}"); return null }
