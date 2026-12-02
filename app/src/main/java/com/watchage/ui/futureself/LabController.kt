@@ -1,4 +1,4 @@
-package com.watchage.ui.futureself
+﻿package com.watchage.ui.futureself
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -27,7 +27,10 @@ import com.watchage.futureself.lab.LabConstants
 import com.watchage.futureself.lab.LabAction
 import com.watchage.futureself.lab.LabLog
 import com.watchage.futureself.lab.LabRecovery
+import com.watchage.futureself.lab.LabRetry
 import com.watchage.futureself.lab.EchoGuard
+import com.watchage.futureself.lab.EmptyTurn
+import com.watchage.futureself.lab.SpeakInFlight
 import com.watchage.futureself.lab.SpeakStageException
 import com.watchage.futureself.lab.LabPlayer
 import com.watchage.futureself.lab.LabSentences
@@ -363,7 +366,32 @@ class LabController(
     private var timer: Job? = null
     private var stopJob: Job? = null
     private var labSession: String? = null
-    private var turn = 0
+    @Volatile private var turn = 0
+
+    // Spec lab-call-no-answer NA-5: what the mic heard around each Gemini turn.
+    private var geminiTurns = 0
+    @Volatile private var userSpeaking = false
+    @Volatile private var lastSpeechEdgeMs = 0L
+
+    // Spec lab-call-no-answer NA-1: at most one /speak per session in flight.
+    private val inflight = SpeakInFlight()
+
+    private fun speakInFlight() = inflight.active()
+
+    /** Stops the request in flight: closes its connection and tells the lab (it stops between stages there). */
+    private fun cancelInFlight(why: String) {
+        val (call, rid) = inflight.take() ?: return
+        val sid = labSession
+        LabLog.i("speak", "cancel req=${rid ?: "?"}: $why")
+        call?.cancel()
+        if (rid != null && sid != null) scope.launch(Dispatchers.IO) { lab.cancelSpeak(sid, rid) }
+    }
+    /** A new turn (a question, a barge-in, a switch, a chip): the answer in flight is no longer wanted. */
+    private fun bumpTurn(why: String): Int { val t = ++turn; cancelInFlight(why); return t }
+
+    private fun clearWeakNotice() {
+        if (_ui.value.notice == LabRecovery.WEAK_LINE || _ui.value.notice == LabRecovery.RESETTING) set { it.copy(notice = null) }
+    }
     private val reply = StringBuilder()
     private val captions = ArrayList<Caption>()
 
@@ -465,6 +493,7 @@ class LabController(
         }
     }
 
+    private val SPEECH_WINDOW_MS = 20_000L
     private val echo = EchoGuard()
     private val silence = ShortArray(8192)
 
@@ -484,11 +513,13 @@ class LabController(
 
     /** User voice edges: barge-in while answering; after a short quiet, the filler starts at once. */
     private fun onSpeaking(speaking: Boolean) {
+        userSpeaking = speaking
+        lastSpeechEdgeMs = SystemClock.elapsedRealtime()
         val plan = planner ?: return
         renderer()?.listening = speaking
         stopJob?.cancel()
         if (speaking) {
-            if (plan.isAnswering) { turn++; player?.show(plan.cancel()); set { it.copy(candlelight = false) } }
+            if (plan.isAnswering) { bumpTurn("barge-in"); player?.show(plan.cancel()); set { it.copy(candlelight = false) } }
             return
         }
         stopJob = scope.launch {
@@ -503,10 +534,18 @@ class LabController(
         override fun onState(state: LiveState) = set { it.copy(callState = state) }
         override fun onCaption(fromUser: Boolean, text: String) = caption(fromUser, text)
         override fun onText(text: String) { synchronized(reply) { reply.append(text) } }
+        override fun onSetupComplete(model: String, ms: Long) = LabLog.i("gemini", "setupComplete ${ms} ms after the socket opened ($model)")
         override fun onTurnComplete() {
             val text = synchronized(reply) { reply.toString().also { reply.setLength(0) } }.trim()
-            LabLog.i("gemini", "reply received, ${text.length} chars")
-            if (text.isNotEmpty()) scope.launch { answer(text) }
+            // Spec lab-call-no-answer NA-5: every Gemini turn, with what the mic and the speaker were doing.
+            val gturn = ++geminiTurns
+            val now = SystemClock.elapsedRealtime()
+            val last = lastSpeechEdgeMs
+            val afterSpeech = userSpeaking || (last != 0L && now - last < SPEECH_WINDOW_MS)
+            LabLog.i("gemini", "turn $gturn: ${text.length} chars, after user speech ${if (afterSpeech) "yes" else "no"}" +
+                (if (last != 0L) " (last mic speech ${(now - last) / 1000.0} s ago)" else " (no mic speech yet)") +
+                ", clip playing ${if (echo.playing) "yes" else "no"}, answer pending ${if (inflight.active()) "yes" else "no"}")
+            if (text.isNotEmpty()) scope.launch { answer(text, gturn) }
             else scope.launch { emptyScript() }
         }
         override fun onEnded(reason: EndReason) {
@@ -527,25 +566,29 @@ class LabController(
      * once ("The line is weak. Trying again..."); a forgotten session is set up again from the saved recording first;
      * after that the on-device call takes over with the same question. The filler never loops (PlaybackPlanner).
      */
-    private fun answer(text: String) {
+    private fun answer(text: String, gturn: Int = 0) {
         val plan = planner ?: return; val sid = labSession ?: return
         caption(false, text)
-        val myTurn = ++turn
+        val myTurn = bumpTurn("new turn")
+        val rid = "t$myTurn-" + Integer.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextInt(0x1000, 0xffff))
+        inflight.begin(myTurn)          // pending from now on: an empty Gemini turn must not drop it
         LabLog.turn()
-        LabLog.i("turn", "script ${text.length} chars, ${LabSentences.split(text).take(4).size} sentences")
+        LabLog.i("turn", "script ${text.length} chars, ${LabSentences.split(text).take(4).size} sentences, gemini turn $gturn, req=$rid")
         if (!plan.isAnswering) plan.userStopped()?.let { player?.show(it) }
         val sentences = LabSentences.split(text).take(4)
         val tl = _ui.value.timeline
         val question = synchronized(captions) { captions.lastOrNull { it.fromUser }?.text }
         val turnStart = SystemClock.elapsedRealtime()
-        scope.launch(Dispatchers.IO) {
+        val speakJob = scope.launch(Dispatchers.IO) {
             var session = sid
             var retries = 0
             while (true) {
-                if (myTurn != turn) return@launch
+                if (myTurn != turn) { LabLog.i("turn", "req=$rid dropped: a newer turn replaced it"); clearWeakNotice(); return@launch }
                 var got = 0
                 val r = runCatching {
-                    lab.speak(session, tl.id, sentences) { line ->
+                    lab.speak(session, tl.id, sentences, rid, onCall = { c ->
+                        if (!inflight.attach(myTurn, c, rid)) c.cancel()
+                    }) { line ->
                         if (line.error != null && line.url == null) throw SpeakStageException(line.error.substringBefore(':'), line.error.substringAfter(": "))
                         val u = line.url ?: return@speak
                         val t0 = SystemClock.elapsedRealtime()
@@ -566,6 +609,8 @@ class LabController(
                         }
                     }
                 }
+                // NA-1/NA-4: a request cancelled because a newer turn started is not a failure and is not retried.
+                if (got == 0 && myTurn != turn) { LabLog.i("turn", "req=$rid dropped: a newer turn replaced it"); clearWeakNotice(); return@launch }
                 if (got > 0) {
                     val total = SystemClock.elapsedRealtime() - turnStart
                     LabLog.i("timing", "$got of ${sentences.size} sentences in $total ms, average ${total / got} ms per line")
@@ -580,25 +625,38 @@ class LabController(
                 when (action) {
                     LabAction.RETRY -> {
                         retries++
-                        set { it.copy(notice = LabRecovery.WEAK_LINE) }
+                        // NA-4: the notice shows only when a retry really starts; the old request stops first (same request id).
+                        val started = LabRetry.begin(myTurn, { turn }, { lab.cancelSpeak(session, rid) },
+                            { set { it.copy(notice = LabRecovery.WEAK_LINE) } }, { clearWeakNotice() })
+                        if (!started) { LabLog.i("turn", "req=$rid retry dropped: a newer turn replaced it"); return@launch }
+                        LabLog.i("turn", "req=$rid retry starts")
                     }
                     LabAction.RESETUP_THEN_RETRY -> {
                         retries++
-                        set { it.copy(notice = LabRecovery.RESETTING) }
+                        val started = LabRetry.begin(myTurn, { turn }, { lab.cancelSpeak(session, rid) },
+                            { set { it.copy(notice = LabRecovery.RESETTING) } }, { clearWeakNotice() })
+                        if (!started) { LabLog.i("turn", "req=$rid retry dropped: a newer turn replaced it"); return@launch }
                         session = resetup() ?: run { labUnavailable(myTurn, question ?: text); return@launch }
                     }
                     LabAction.FALLBACK_TO_DEVICE, LabAction.ERROR_STATE -> { labUnavailable(myTurn, question ?: text); return@launch }
                 }
             }
         }
+        // The request is no longer in flight once the turn ends, however it ends.
+        speakJob.invokeOnCompletion { inflight.finish(myTurn) }
     }
 
     /** LS-5: an empty script from Gemini is an error state: no lab call, the filler stops, the user can ask again. */
     private fun emptyScript() {
         val plan = planner ?: return
-        if (!plan.isAnswering) return
+        // Spec lab-call-no-answer NA-3 (changes LS-5): an empty turn never drops a pending lab answer.
+        when (LabRecovery.emptyTurn(speakInFlight(), plan.hasAnswerClip, plan.isAnswering)) {
+            EmptyTurn.IGNORE_PENDING -> { LabLog.i("gemini", "empty turn ignored: an answer is pending"); return }
+            EmptyTurn.NOTHING -> return
+            EmptyTurn.ERROR_STATE -> Unit
+        }
         LabLog.i("gemini", "empty script: error state")
-        turn++
+        bumpTurn("empty turn")
         player?.show(plan.cancel())
         plan.resetFillers()
         set { it.copy(notice = LabRecovery.EMPTY_SCRIPT) }
@@ -697,7 +755,7 @@ class LabController(
             val sentences = LabSentences.split(OfflineLines.line(text, look, r, reg))
             val files = sentences.map { cache.get(ClipKey.of(sid, _ui.value.timeline.id, it)) }
             if (sentences.isNotEmpty() && files.all { it != null }) {
-                turn++
+                bumpTurn("chip")
                 caption(true, text); caption(false, sentences.joinToString(" "))
                 // Prerendered clips carry no words from the lab: give each its script for the estimate.
                 sentences.zip(files).forEach { (s, f) -> val side = File(f!!.path + ".captions.json"); if (!side.isFile) runCatching { side.writeText(com.google.gson.JsonObject().apply { addProperty("text", s) }.toString()) } }
@@ -718,7 +776,7 @@ class LabController(
         val from = _ui.value.timeline
         if (to == from || to !in _ui.value.available) return
         val look = looks()[to] ?: return
-        turn++                                   // late clips of the old self's answer are dropped
+        bumpTurn("switch")                        // late clips of the old self's answer are dropped
         val old = players[from]; val oldPlan = planners[from]
         val new = players[to]
         set { it.copy(timeline = to, candlelight = false) }
@@ -755,6 +813,7 @@ class LabController(
     }
 
     fun endCall() {
+        cancelInFlight("hang up")
         session?.end(EndReason.USER); session = null
         timer?.cancel(); timer = null; stopJob?.cancel()
         mic?.stop(); mic = null

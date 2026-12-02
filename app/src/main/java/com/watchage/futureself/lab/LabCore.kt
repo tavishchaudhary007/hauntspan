@@ -110,6 +110,9 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
 
     val isAnswering: Boolean get() = answering
 
+    /** An answer clip is playing, queued or waiting for its turn in order (spec lab-call-no-answer NA-3). */
+    val hasAnswerClip: Boolean get() = current is Clip.Answer || queue.any { it is Clip.Answer } || arrived.isNotEmpty()
+
     /** The user stopped speaking: a filler right away (returns it so the player can cut to it). At most
      *  [MAX_FILLERS] fillers play until an answer clip plays (spec lab-call-stuck-filler LS-5: never a filler loop). */
     fun userStopped(): Clip? {

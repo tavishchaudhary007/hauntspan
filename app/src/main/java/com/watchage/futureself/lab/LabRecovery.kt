@@ -46,13 +46,84 @@ object LabRecovery {
         f == LabFailure.SESSION_GONE -> if (canResetup) LabAction.RESETUP_THEN_RETRY else LabAction.FALLBACK_TO_DEVICE
         else -> LabAction.RETRY
     }
+
+    /**
+     * Spec lab-call-no-answer NA-3 (changes LS-5): what an empty Gemini turn (0 characters) does. With a lab answer pending
+     * (a request running, or an answer clip playing or queued) it is ignored: it must not cancel or drop the answer.
+     * With nothing pending and a filler playing it is the error state, as before.
+     */
+    fun emptyTurn(speakInFlight: Boolean, answerClip: Boolean, answering: Boolean): EmptyTurn = when {
+        speakInFlight || answerClip -> EmptyTurn.IGNORE_PENDING
+        answering -> EmptyTurn.ERROR_STATE
+        else -> EmptyTurn.NOTHING
+    }
+
+    /**
+     * Spec NA-4: the "weak line" notice shows only when a retry really starts, i.e. the turn is still the current one.
+     * A retry of a turn that a newer turn has replaced is dropped (and its notice cleared).
+     */
+    fun retryStarts(myTurn: Int, currentTurn: Int): Boolean = myTurn == currentTurn
 }
 
-/** LS-4: how long /speak may take for each sentence: the first 90 s (TTS, ageing, motion, lip sync), later ones 60 s. */
+/**
+ * Spec lab-call-no-answer NA-1, NA-4: the start of a retry, in this order. Dropped (false) when a newer turn replaced the
+ * turn: the notice is cleared and nothing is sent. Otherwise the old request is cancelled first (it keeps its request id,
+ * so the lab renders the retry under the same id), then the notice shows, then the caller sends the retry.
+ */
+object LabRetry {
+    fun begin(myTurn: Int, currentTurn: () -> Int, cancelOld: () -> Unit, showNotice: () -> Unit, clearNotice: () -> Unit): Boolean {
+        if (!LabRecovery.retryStarts(myTurn, currentTurn())) { clearNotice(); return false }
+        cancelOld()
+        showNotice()
+        return true
+    }
+}
+
+/** What an empty Gemini turn does (spec lab-call-no-answer NA-3). */
+enum class EmptyTurn { IGNORE_PENDING, ERROR_STATE, NOTHING }
+
+/**
+ * Spec lab-call-no-answer NA-1: the one /speak in flight for a call. A new turn takes it ([take]) and cancels it; the
+ * request id and connection are only what is needed to cancel. Thread safe (the mic, the main thread and the IO threads
+ * all touch it).
+ */
+class SpeakInFlight {
+    private val lock = Any()
+    private var call: okhttp3.Call? = null
+    private var req: String? = null
+    private var turn = 0
+
+    /** [turn]'s answer is pending from now on (before its connection exists). */
+    fun begin(turn: Int) = synchronized(lock) { this.turn = turn }
+
+    fun active(): Boolean = synchronized(lock) { turn != 0 }
+
+    /** [turn]'s connection exists; false when the turn was already replaced (the caller then cancels [call] itself). */
+    fun attach(turn: Int, call: okhttp3.Call, req: String): Boolean = synchronized(lock) {
+        if (this.turn != turn) false else { this.call = call; this.req = req; true }
+    }
+
+    /** Takes what is in flight and clears it; null when nothing was. */
+    fun take(): Pair<okhttp3.Call?, String?>? = synchronized(lock) {
+        if (turn == 0 && call == null && req == null) null else (call to req).also { call = null; req = null; turn = 0 }
+    }
+
+    /** [turn] ended (however it ended); a newer turn's request is left alone. */
+    fun finish(turn: Int) = synchronized(lock) { if (this.turn == turn) { call = null; req = null; this.turn = 0 } }
+}
+
+/**
+ * Spec lab-call-no-answer NA-2: how long the app waits for a sentence. The lab's own fallback (voice over the idle loop)
+ * fires at its `speak_fallback_s` (90 s) and needs a few seconds more to finish, so the app waits that plus
+ * [MARGIN_MS] and never gives up before the lab answers. Every sentence has the lab's fallback, so every sentence gets
+ * the same wait. The one source of the fallback time is the lab ([LAB_FALLBACK_DEFAULT_S] only when /health has none).
+ */
 object SpeakDeadlines {
-    const val FIRST_MS = 90_000L
-    const val NEXT_MS = 60_000L
-    fun forLine(index: Int): Long = if (index <= 0) FIRST_MS else NEXT_MS
+    const val LAB_FALLBACK_DEFAULT_S = 90.0
+    const val MARGIN_MS = 15_000L
+    fun ms(fallbackSeconds: Double? = null): Long =
+        ((fallbackSeconds?.takeIf { it > 0 } ?: LAB_FALLBACK_DEFAULT_S) * 1000).toLong() + MARGIN_MS
+    fun forLine(index: Int, fallbackSeconds: Double? = null): Long = ms(fallbackSeconds)
 }
 
 /**

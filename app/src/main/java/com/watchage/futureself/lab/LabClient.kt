@@ -1,4 +1,4 @@
-package com.watchage.futureself.lab
+﻿package com.watchage.futureself.lab
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
@@ -56,9 +56,20 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
 
     private fun req(path: String) = Request.Builder().url(url(path)).header(TOKEN_HEADER, appToken)
 
+    /** The lab's fallback time per sentence in seconds, from the last /health that carried it (spec lab-call-no-answer NA-2). */
+    @Volatile var speakFallbackS: Double? = null
+        private set
+
+    private fun readFallback(o: com.google.gson.JsonObject) {
+        o.get("speak_fallback_s")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 }?.let { speakFallbackS = it }
+    }
+
     fun healthy(): Boolean = configured && runCatching {
         http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
-            r.isSuccessful && JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject.get("ready")?.asBoolean == true
+            if (!r.isSuccessful) return@use false
+            val o = JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject
+            readFallback(o)
+            o.get("ready")?.asBoolean == true
         }
     }.getOrDefault(false)
 
@@ -104,7 +115,9 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
     fun versions(): Map<String, String>? = runCatching {
         http.newBuilder().callTimeout(10, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
             if (!r.isSuccessful) return null
-            JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject.getAsJsonObject("versions")
+            val o = JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject
+            readFallback(o)
+            o.getAsJsonObject("versions")
                 ?.entrySet()?.associate { (k, v) -> k to v.asString }
         }
     }.getOrNull()
@@ -199,19 +212,23 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
     /** Sends the sentences and calls [onLine] for each clip as the lab streams it (NDJSON). */
     /**
      * Spec lab-call-stuck-filler LS-1, LS-4: each step logged (no token, no words), the first sentence gets
-     * [SpeakDeadlines.FIRST_MS] and each later one [SpeakDeadlines.NEXT_MS] (a watchdog cancels the call), an HTTP error
+     * [SpeakDeadlines.ms] (the lab fallback + 15 s) and each later one the same (a watchdog cancels the call), an HTTP error
      * is thrown with its code and body, and a line that carries {stage, error} is handed on with [SpokenLine.error].
      */
-    fun speak(session: String, timeline: String, sentences: List<String>, onLine: (SpokenLine) -> Unit) {
+    fun speak(session: String, timeline: String, sentences: List<String>, requestId: String = "", onCall: (okhttp3.Call) -> Unit = {}, onLine: (SpokenLine) -> Unit) {
+        val fb = speakFallbackS
         val body = JsonObject().apply {
             addProperty("session_id", session); addProperty("timeline", timeline)
+            if (requestId.isNotBlank()) addProperty("request_id", requestId)
             add("sentences", JsonArray().apply { sentences.forEach { add(it) } })
         }.toString().toRequestBody(jsonType)
-        LabLog.i("speak", "POST ${LabLog.mask(url("/speak"))} token=${if (appToken.isBlank()) "missing" else "set(masked)"} session=${session.take(6)}\u2026 timeline=$timeline sentences=${sentences.size} chars=${sentences.sumOf { it.length }}")
-        val call = http.newBuilder().readTimeout(SpeakDeadlines.FIRST_MS, TimeUnit.MILLISECONDS).build().newCall(req("/speak").post(body).build())
+        LabLog.i("speak", "POST ${LabLog.mask(url("/speak"))} token=${if (appToken.isBlank()) "missing" else "set(masked)"} session=${session.take(6)}\u2026 req=$requestId timeline=$timeline sentences=${sentences.size} chars=${sentences.sumOf { it.length }}")
+        val call = http.newBuilder().readTimeout(SpeakDeadlines.ms(fb), TimeUnit.MILLISECONDS).build().newCall(req("/speak").post(body).build())
+        val rq = if (requestId.isBlank()) "" else " req=$requestId"
+        onCall(call)
         // The watchdog: the next line must arrive before its deadline, else the call is cancelled.
         val waitingFor = java.util.concurrent.atomic.AtomicInteger(0)
-        val deadline = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() + SpeakDeadlines.forLine(0))
+        val deadline = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() + SpeakDeadlines.ms(fb))
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         val dog = Thread({
             try {
@@ -225,38 +242,54 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
             call.execute().use { r ->
                 if (!r.isSuccessful) {
                     val text = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
-                    LabLog.i("speak", "HTTP ${r.code} body=${text.take(160)}")
+                    LabLog.i("speak", "HTTP ${r.code} body=${text.take(160)}$rq")
                     throw SpeakHttpException(r.code, text)
                 }
-                LabLog.i("speak", "HTTP ${r.code}, streaming")
+                LabLog.i("speak", "HTTP ${r.code}, streaming$rq")
                 val src = r.body!!.source()
                 while (!src.exhausted()) {
                     val line = src.readUtf8Line() ?: break
                     if (line.isBlank()) continue
                     val o = JsonParser.parseString(line).asJsonObject
-                    if (o.get("done")?.asBoolean == true) { LabLog.i("speak", "done"); break }
+                    if (o.get("done")?.asBoolean == true) { LabLog.i("speak", "done$rq"); break }
                     val i = o.get("index").asInt
                     val err = o.getAsJsonObject("error")
                     val spoken = SpokenLine(i, o.get("text").asString, o.get("url")?.takeIf { !it.isJsonNull }?.asString, o.get("lipsync").asBoolean,
                         o.get("words")?.takeIf { it.isJsonArray }?.toString(),
                         err?.let { "${it.get("stage")?.asString ?: "unknown"}: ${it.get("error")?.asString ?: ""}" })
-                    LabLog.i("speak", "line $i: url=${if (spoken.url != null) "yes" else "none"} lipsync=${spoken.lipsync}" + (spoken.error?.let { " error=$it" } ?: ""))
+                    LabLog.i("speak", "line $i$rq: url=${if (spoken.url != null) "yes" else "none"} lipsync=${spoken.lipsync}" + (spoken.error?.let { " error=$it" } ?: ""))
                     waitingFor.set(i + 1)
-                    deadline.set(System.currentTimeMillis() + SpeakDeadlines.forLine(i + 1))
+                    deadline.set(System.currentTimeMillis() + SpeakDeadlines.ms(fb))
                     onLine(spoken)
                 }
             }
         } catch (e: IOException) {
             if (timedOut.get()) {
                 val i = waitingFor.get()
-                LabLog.i("speak", "timeout waiting for sentence $i")
-                throw SpeakTimeoutException(i, SpeakDeadlines.forLine(i))
+                LabLog.i("speak", "timeout waiting for sentence $i after ${SpeakDeadlines.ms(fb) / 1000} s$rq")
+                throw SpeakTimeoutException(i, SpeakDeadlines.ms(fb))
             }
-            if (e !is SpeakHttpException) LabLog.i("speak", "failed: ${e.javaClass.simpleName} ${e.message?.take(120) ?: ""}")
+            if (e !is SpeakHttpException) LabLog.i("speak", "failed: ${e.javaClass.simpleName} ${e.message?.take(120) ?: ""}$rq")
             throw e
         } finally {
             dog.interrupt()
         }
+    }
+
+    /**
+     * Spec lab-call-no-answer NA-1: tells the lab to stop rendering [requestId] (or all of the session's requests when
+     * null) between stages. Best effort: a short timeout, never throws. Call it off the main thread.
+     */
+    fun cancelSpeak(session: String, requestId: String?) {
+        runCatching {
+            val body = JsonObject().apply {
+                addProperty("session_id", session)
+                requestId?.takeIf { it.isNotBlank() }?.let { addProperty("request_id", it) }
+            }.toString().toRequestBody(jsonType)
+            http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build().newCall(req("/speak/cancel").post(body).build()).execute().use { r ->
+                LabLog.i("speak", "cancel req=${requestId ?: "all"}: HTTP ${r.code}")
+            }
+        }.onFailure { LabLog.i("speak", "cancel req=${requestId ?: "all"} not sent: ${it.javaClass.simpleName}") }
     }
 
     /** Starts a chip prerender; returns the job id. */

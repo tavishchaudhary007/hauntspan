@@ -1,4 +1,4 @@
-package com.watchage.futureself
+﻿package com.watchage.futureself
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -104,6 +104,9 @@ interface LiveEvents {
      * model, else why the retry fired ("setup_error", "socket_closed"), with only the stage and a close code. Never a token.
      */
     fun onModel(model: String, fallbackReason: String?) {}
+
+    /** Spec lab-call-no-answer NA-5: Gemini's setup finished [ms] after the socket was opened (per connection, per model). */
+    fun onSetupComplete(model: String, ms: Long) {}
 }
 
 /** GL-2: one retry on the older model, only when the primary has not finished its setup. Pure, unit tested. */
@@ -164,6 +167,7 @@ class LiveSession(
     private var startedAt = -1L
     private var goodbyeSent = false
     private var greeted = false
+    private var openedAtMs = 0L
     private val cancelled = HashSet<String>()
     @Volatile var state: LiveState = LiveState.CONNECTING
         private set
@@ -197,6 +201,7 @@ class LiveSession(
     fun start() { events.onModel(model, null); open() }
 
     private fun open() {
+        openedAtMs = System.currentTimeMillis()
         val listener = object : LiveSocketListener {
             override fun onOpen(socket: LiveSocket) { this@LiveSession.socket = socket; socket.send(setup(resumeHandle).toString()) }
             override fun onMessage(text: String) = handle(text)
@@ -212,6 +217,7 @@ class LiveSession(
         val m = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull() ?: return
         when {
             m.has("setupComplete") -> {
+                events.onSetupComplete(model, System.currentTimeMillis() - openedAtMs)
                 setState(LiveState.LIVE)
                 if (!greeted) { greeted = true; sendText(LivePrompts.CONNECTED, show = false) }
             }

@@ -11,7 +11,7 @@ import java.io.IOException
 class LabStuckFillerTest {
 
     @Test fun timeout_is_retried_once_then_falls_back_to_the_device_call() {
-        val f = LabRecovery.classify(SpeakTimeoutException(0, SpeakDeadlines.FIRST_MS))
+        val f = LabRecovery.classify(SpeakTimeoutException(0, SpeakDeadlines.ms()))
         assertEquals(LabFailure.TIMEOUT, f)
         assertEquals(LabAction.RETRY, LabRecovery.next(f, retriesUsed = 0, canResetup = true))
         assertEquals(LabAction.FALLBACK_TO_DEVICE, LabRecovery.next(f, retriesUsed = 1, canResetup = true))
@@ -45,10 +45,14 @@ class LabStuckFillerTest {
         assertEquals(LabAction.RETRY, LabRecovery.next(LabFailure.SERVER, 0, true))
     }
 
-    @Test fun deadlines_are_90_s_then_60_s() {
-        assertEquals(90_000L, SpeakDeadlines.forLine(0))
-        assertEquals(60_000L, SpeakDeadlines.forLine(1))
-        assertEquals(60_000L, SpeakDeadlines.forLine(3))
+    /** Spec lab-call-no-answer NA-2: the app waits the lab's fallback + 15 s for every sentence, never less. */
+    @Test fun deadline_is_the_lab_fallback_plus_15_s() {
+        assertEquals(105_000L, SpeakDeadlines.forLine(0, 90.0))      // the lab answers by about 97 s: the app is still waiting
+        assertEquals(105_000L, SpeakDeadlines.forLine(1, 90.0))
+        assertEquals(105_000L, SpeakDeadlines.forLine(3))            // no value from /health: the lab's 90 s default
+        assertEquals(45_000L, SpeakDeadlines.ms(30.0))               // follows the lab's value, nothing is copied
+        assertEquals(105_000L, SpeakDeadlines.ms(0.0))               // a bad value is ignored
+        assertTrue(SpeakDeadlines.ms(90.0) > 97_900L)                // longer than the slowest fallback answer in the 3 Dec log
     }
 
     private fun planner() = PlaybackPlanner(Clip.Idle("idle.mp4"), LabConstants.FILLERS.map { Clip.Filler("$it.mp4") })
