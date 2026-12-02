@@ -525,6 +525,8 @@ const LAB_ROUTES = [
   ["POST", /^\/setup$/],
   ["GET", /^\/setup\/[A-Za-z0-9_-]{16,64}$/],
   ["POST", /^\/speak$/],
+  // Spec lab-call-no-answer NA-1: stop a running /speak request between stages.
+  ["POST", /^\/speak\/cancel$/],
   ["POST", /^\/prerender$/],
   ["GET", /^\/prerender\/[a-f0-9]{32}$/],
   ["GET", /^\/clips\/[A-Za-z0-9_-]{16,64}\/[a-z0-9_]{1,40}\.(mp4|wav|png|safetensors)$/],

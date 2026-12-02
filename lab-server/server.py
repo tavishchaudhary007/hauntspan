@@ -10,12 +10,15 @@ upload and render sits in one session folder, wiped on DELETE, after 2 hours, an
 from __future__ import annotations
 
 import atexit
+import asyncio
 import concurrent.futures as cf
 import hashlib
 import hmac
 import inspect
 import json
 import os
+import re
+import secrets
 import shutil
 import threading
 import time
@@ -23,7 +26,7 @@ import traceback
 from pathlib import Path
 from typing import Iterator, Protocol
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -62,13 +65,52 @@ def _note(tag: str, e: Exception) -> None:
 
 def mark(progress: dict | None, stage: str, tag: str = "") -> None:
     """Spec lab-call-stuck-filler LS-3: which stage a sentence is in, with the time since the last one. Never the
-    sentence text, the token or the voice."""
+    sentence text, the token or the voice. Spec lab-call-no-answer NA-1: the one place every stage starts, so it is also
+    where a cancelled request stops (a stage that is already running finishes; the next one does not start)."""
     if progress is None:
         return
+    cancel = progress.get("cancel")
+    if cancel is not None and cancel.is_set():
+        raise SpeakCancelled()
     now = time.time()
     last, prev = progress.get("t", now), progress.get("stage", "start")
     progress["stage"], progress["t"] = stage, now
+    secs = progress.setdefault("secs", {})
+    secs[prev] = secs.get(prev, 0.0) + (now - last)
     print(f"[speak] {tag} {prev} done in {now - last:.1f} s -> {stage}", flush=True)
+
+
+class SpeakCancelled(BaseException):
+    """A /speak request was cancelled (a newer one, the phone left, or POST /speak/cancel). A BaseException so the
+    'fall back to the old path' handlers (except Exception) never swallow it."""
+
+
+class SpeakJob:
+    """One /speak request: its lines so far (append only), so a repeated request id gets the same job, not a new render."""
+
+    def __init__(self, rid: str):
+        self.id = rid
+        self.cancel = threading.Event()
+        self.lock = threading.Lock()
+        self.lines: list[bytes] = []
+        self.done = False
+        self.state = "running"          # running | done | cancelled | failed
+        self.readers = 0
+        self.started = time.time()
+
+    def emit(self, obj: dict) -> None:
+        with self.lock:
+            self.lines.append((json.dumps(obj) + "\n").encode())
+
+    def leave(self) -> None:
+        """A reader left (finished or disconnected). The last one leaving before the job is done cancels it."""
+        with self.lock:
+            self.readers -= 1
+            if self.readers <= 0 and not self.done:
+                self.cancel.set()
+
+
+REQUEST_ID = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 
 
 def stage_error(progress: dict | None, e: BaseException) -> dict:
@@ -119,6 +161,12 @@ class SpeakRequest(BaseModel):
     session_id: str
     timeline: str
     sentences: list[str] = Field(default_factory=list)
+    request_id: str | None = None          # spec lab-call-no-answer NA-1: optional, the lab makes one when it is missing
+
+
+class CancelRequest(BaseModel):
+    session_id: str
+    request_id: str | None = None          # missing: every running request of the session
 
 
 class PrerenderItem(BaseModel):
@@ -190,7 +238,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
 
     @app.get("/health", dependencies=[Depends(auth)])
     def health() -> dict:
-        return {**models.status(), "versions": cache_versions()}
+        return {**models.status(), "versions": cache_versions(), "speak_fallback_s": sentence_timeout}
 
     def cache_versions() -> dict:
         """Spec lab-call-phone-cache PC-2: what each cached item kind was built with. A phone item with another version
@@ -661,9 +709,17 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         if cached.exists():
             return cached, True
         fut = cf.ThreadPoolExecutor(max_workers=1).submit(render_sentence, s, tl, text, None, progress, tag)
-        try:
-            return fut.result(timeout=sentence_timeout), True
-        except cf.TimeoutError:
+        cancel = (progress or {}).get("cancel")
+        deadline = time.time() + sentence_timeout
+        while True:
+            try:
+                return fut.result(timeout=0.5), True
+            except cf.TimeoutError:
+                # NA-1: wait in short slices, so a cancel is seen at once and the voice-over fallback never runs for it.
+                if cancel is not None and cancel.is_set():
+                    raise SpeakCancelled()
+                if time.time() < deadline:
+                    continue
             wav = s.path(f"tts_{key}.wav")
             print(f"[fallback] {tag} {(progress or {}).get('stage', 'unknown')}: voice over the idle loop, reason no clip after {sentence_timeout:.0f} s"
                   + ("" if wav.exists() else " and no voice yet"), flush=True)
@@ -678,66 +734,163 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             raise HTTPException(status_code=400, detail=f"1 to {MAX_SENTENCES} sentences of up to {MAX_SENTENCE_CHARS} characters")
         return clean
 
+    def run_speak_job(s: Session, job: SpeakJob, tl: str, sentences: list[str], tag0: str) -> None:
+        """Spec lab-call-no-answer NA-1: one render at a time per session; stops between stages when [job] is cancelled.
+        Same lines as before, appended to the job instead of yielded. One summary line at the end."""
+        # One JSON line per sentence, in order, as soon as each is ready. Each carries the Whisper word times of its voice
+        # (captions.json next to the clip), [] when Whisper is not installed.
+        # LS-3: a sentence that fails says which stage broke ({stage, error}); the stream itself never breaks.
+        # PC-5: the next line starts rendering as soon as this one is ready, while its captions are made and the
+        # phone plays it. Same order, same sentences, same contract.
+        t_job = time.time()
+        look = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="ahead")
+        progs = [{"stage": "queued", "t": time.time(), "cancel": job.cancel} for _ in sentences]
+        totals: dict[str, float] = {}
+        first_clip = first_lip = None
+
+        def finish_stage(p: dict) -> None:
+            secs = p.setdefault("secs", {})
+            secs[p["stage"]] = secs.get(p["stage"], 0.0) + (time.time() - p["t"])
+            for k, v in secs.items():
+                totals[k] = totals.get(k, 0.0) + v
+            p["secs"] = {}
+
+        try:
+            while not s.render_lock.acquire(timeout=0.5):       # a cancelled older request unwinds first
+                if job.cancel.is_set():
+                    raise SpeakCancelled()
+            try:
+                if job.cancel.is_set():
+                    raise SpeakCancelled()
+                for p in progs:
+                    p["t"] = time.time()
+
+                def render_k(k: int):
+                    progs[k]["t"] = time.time()
+                    return render_or_fallback(s, tl, sentences[k], progs[k], f"{tag0} #{k}")
+
+                nxt = None
+                for i, text in enumerate(sentences):
+                    progress = progs[i]
+                    tag = f"{tag0} #{i}"
+                    t0 = time.time()
+                    try:
+                        clip, synced = nxt.result() if nxt is not None else render_k(i)
+                    except Exception as e:     # noqa: BLE001 - reported to the phone as {stage, error}
+                        nxt = look.submit(render_k, i + 1) if i + 1 < len(sentences) else None
+                        err = stage_error(progress, e)
+                        print(f"[speak] {tag} FAILED at {err['stage']}: {err['error']}", flush=True)
+                        finish_stage(progress)
+                        job.emit({"index": i, "text": text, "url": None, "lipsync": False, "words": [], "error": err})
+                        continue
+                    nxt = look.submit(render_k, i + 1) if i + 1 < len(sentences) else None
+                    finish_stage(progress)
+                    words: list = []
+                    if clip:
+                        key = clip_key(s.id, tl, text)
+                        wav = s.path(f"tts_{key}.wav")
+                        side = s.path(f"{clip.stem}.captions.json")
+                        try:
+                            if side.exists():
+                                words = json.loads(side.read_text())
+                            elif wav.exists():
+                                words = captions.save(wav, side)
+                        except Exception:      # noqa: BLE001 - captions are optional; the app estimates them
+                            traceback.print_exc()
+                            words = []
+                        if first_clip is None:
+                            first_clip = time.time() - t_job
+                        if synced and first_lip is None:
+                            first_lip = time.time() - t_job
+                    print(f"[speak] {tag} ready in {time.time() - t0:.1f} s, clip {'yes' if clip else 'none'}, lipsync {synced}", flush=True)
+                    line = {"index": i, "text": text, "url": url(s, clip.name) if clip else None, "lipsync": synced, "words": words}
+                    if not clip:
+                        line["error"] = {"stage": progress.get("stage", "unknown"), "error": "no clip before the sentence timeout"}
+                    job.emit(line)
+            finally:
+                s.render_lock.release()
+            job.emit({"done": True})
+            job.state = "done"
+        except SpeakCancelled:
+            job.state = "cancelled"
+        except Exception:      # noqa: BLE001 - never leave a reader waiting
+            traceback.print_exc()
+            job.state = "failed"
+            job.emit({"done": True})
+        finally:
+            job.done = True
+            look.shutdown(wait=False, cancel_futures=True)
+            order = ["queued", "tts", "age_voice", "motion", "lipsync", "composite"]
+            parts = ", ".join(f"{k} {totals[k]:.1f} s" for k in order if totals.get(k, 0.0) >= 0.05)
+            f = lambda v: "none" if v is None else f"{v:.1f} s"      # noqa: E731
+            print(f"[speak] {tag0} summary: {parts or 'no stage ran'}; first clip {f(first_clip)}; first lip-synced {f(first_lip)}; "
+                  f"{job.state}; total {time.time() - t_job:.1f} s", flush=True)
+
     @app.post("/speak", dependencies=[Depends(auth)])
-    def speak(req: SpeakRequest) -> StreamingResponse:
+    async def speak(req: SpeakRequest, request: Request) -> StreamingResponse:
         s = session_or_404(req.session_id)
         if req.timeline not in TIMELINES:
             raise HTTPException(status_code=400, detail="unknown timeline")
         if not s.done:
             raise HTTPException(status_code=409, detail="setup not finished")
+        if req.request_id is not None and not REQUEST_ID.match(req.request_id):
+            raise HTTPException(status_code=400, detail="bad request id")
         sentences = check_sentences(req.sentences)
-        tag0 = f"{s.id[:6]} {req.timeline}"
-        print(f"[speak] {tag0} {len(sentences)} sentences ({sum(len(x) for x in sentences)} chars)", flush=True)
+        rid = req.request_id or secrets.token_hex(3)
+        tag0 = f"{s.id[:6]} {rid} {req.timeline}"
+        with s.lock:
+            job = s.speaks.get(rid)
+            if job is not None and job.cancel.is_set() and job.state != "done":
+                job = None          # a cancelled request is rendered again under the same id (the phone's one retry)
+            if job is None:
+                # NA-1: a new request cancels the session's older ones (only the newest is spoken).
+                for other in s.speaks.values():
+                    if not other.done:
+                        other.cancel.set()
+                job = SpeakJob(rid)
+                s.speaks[rid] = job
+                for old in [k for k, j in s.speaks.items() if j.done and k != rid][:-8]:
+                    s.speaks.pop(old, None)
+                print(f"[speak] {tag0} {len(sentences)} sentences ({sum(len(x) for x in sentences)} chars)", flush=True)
+                threading.Thread(target=run_speak_job, args=(s, job, req.timeline, sentences, tag0), daemon=True, name=f"speak-{rid}").start()
+            else:
+                print(f"[speak] {tag0} same request id: the existing job, no new render", flush=True)
+            with job.lock:
+                job.readers += 1
 
-        def lines() -> Iterator[bytes]:
-            # One JSON line per sentence, in order, as soon as each is ready (chunked response). Each carries the
-            # Whisper word times of its voice (captions.json next to the clip), [] when Whisper is not installed.
-            # LS-3: a sentence that fails says which stage broke ({stage, error}); the stream itself never breaks.
-            # PC-5: the next line starts rendering as soon as this one is ready, while its captions are made and the
-            # phone plays it. Same order, same sentences, same contract.
-            look = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="ahead")
-            progs = [{"stage": "queued", "t": time.time()} for _ in sentences]
+        async def stream():
+            idx = 0
+            try:
+                while True:
+                    with job.lock:
+                        pending, finished = job.lines[idx:], job.done
+                    for ln in pending:
+                        yield ln
+                    idx += len(pending)
+                    if not pending:
+                        if finished:
+                            break
+                        if await request.is_disconnected():
+                            print(f"[speak] {tag0} the phone left", flush=True)
+                            break
+                        await asyncio.sleep(0.1)
+            finally:
+                job.leave()      # the last reader leaving before the job is done cancels it
 
-            def job(k: int):
-                progs[k]["t"] = time.time()
-                return render_or_fallback(s, req.timeline, sentences[k], progs[k], f"{tag0} #{k}")
+        return StreamingResponse(stream(), media_type="application/x-ndjson")
 
-            nxt = None
-            for i, text in enumerate(sentences):
-                progress = progs[i]
-                tag = f"{tag0} #{i}"
-                t0 = time.time()
-                try:
-                    clip, synced = nxt.result() if nxt is not None else job(i)
-                except Exception as e:     # noqa: BLE001 - reported to the phone as {stage, error}
-                    nxt = look.submit(job, i + 1) if i + 1 < len(sentences) else None
-                    err = stage_error(progress, e)
-                    print(f"[speak] {tag} FAILED at {err['stage']}: {err['error']}", flush=True)
-                    yield (json.dumps({"index": i, "text": text, "url": None, "lipsync": False, "words": [], "error": err}) + "\n").encode()
-                    continue
-                nxt = look.submit(job, i + 1) if i + 1 < len(sentences) else None
-                words: list = []
-                if clip:
-                    key = clip_key(s.id, req.timeline, text)
-                    wav = s.path(f"tts_{key}.wav")
-                    side = s.path(f"{clip.stem}.captions.json")
-                    try:
-                        if side.exists():
-                            words = json.loads(side.read_text())
-                        elif wav.exists():
-                            words = captions.save(wav, side)
-                    except Exception:      # noqa: BLE001 - captions are optional; the app estimates them
-                        traceback.print_exc()
-                        words = []
-                print(f"[speak] {tag} ready in {time.time() - t0:.1f} s, clip {'yes' if clip else 'none'}, lipsync {synced}", flush=True)
-                line = {"index": i, "text": text, "url": url(s, clip.name) if clip else None, "lipsync": synced, "words": words}
-                if not clip:
-                    line["error"] = {"stage": progress.get("stage", "unknown"), "error": "no clip before the sentence timeout"}
-                yield (json.dumps(line) + "\n").encode()
-            look.shutdown(wait=False)
-            yield (json.dumps({"done": True}) + "\n").encode()
-
-        return StreamingResponse(lines(), media_type="application/x-ndjson")
+    @app.post("/speak/cancel", dependencies=[Depends(auth)])
+    def speak_cancel(req: CancelRequest) -> dict:
+        """NA-1: stops one request (or all of the session's) between stages. Always 200, even when nothing was running."""
+        s = session_or_404(req.session_id)
+        n = 0
+        with s.lock:
+            for rid, j in s.speaks.items():
+                if (req.request_id is None or rid == req.request_id) and not j.done:
+                    j.cancel.set()
+                    n += 1
+        print(f"[speak] {s.id[:6]} cancel {req.request_id or 'all'}: {n} stopped", flush=True)
+        return {"cancelled": n}
 
     # ------------------------------------------------------------------ prerender
 

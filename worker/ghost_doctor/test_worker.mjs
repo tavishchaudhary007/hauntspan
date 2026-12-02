@@ -264,7 +264,7 @@ const tests = {
     geminiReply = (url) => new Response(JSON.stringify({ url: String(url) }), { status: 200, headers: { "content-type": "application/json" } });
     const h = { "x-app-token": env.APP_TOKEN };
     const sid = "s".repeat(24);
-    for (const [m, p] of [["POST", "/session/open"], ["POST", "/session/bucket"], ["POST", "/session/close"], ["POST", "/build"],
+    for (const [m, p] of [["POST", "/session/open"], ["POST", "/session/bucket"], ["POST", "/session/close"], ["POST", "/speak/cancel"], ["POST", "/build"],
                           ["GET", "/build/" + sid], ["GET", "/clips/" + sid + "/voice_conds.safetensors"]]) {
       const r = await worker.fetch(new Request("https://ghost.example/lab" + p, { method: m, headers: h, body: m === "POST" ? "x" : undefined }), LAB_ENV);
       assert.equal(r.status, 200, m + " " + p);
