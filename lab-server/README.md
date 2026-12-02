@@ -50,6 +50,17 @@ pytest -q
 The tests inject fake models: endpoint auth, setup progress, streaming order, cache keys, the 90 s
 timeout path, wipe on delete and expiry, plus property tests for the sentence splitter and cache keys.
 
+## Realism pipeline (spec `.kiro/specs/real-call-realism`)
+
+Per spoken line: Chatterbox (unshifted voice) -> `aged_voice.py` (Praat pitch, tremor, formants, tempo, pauses, breath,
+-16 LUFS; settings in `call_meta.json` under `age_voice`) -> `life.py` motion track (blinks off the stress peaks, nods on
+them, brows on a question) -> `Animator.animate_track` (LivePortrait from a generated template) -> MuseTalk from frame 0 ->
+composite with breathing. Setup renders an 8 s looping `{future}_idle.mp4` the same way. Env flags `AGE_VOICE` and
+`IDLE_LIFE` (default on; the notebook sets them). If the generated-motion path fails the lab logs
+`[idle-life] fallback: ...` and uses the old footage-driven base clip; if aging fails it logs `[age-voice] fallback: ...`
+and uses the old ffmpeg shift. GPU-only parts not yet run: `Animator.animate_track`, `Animator.open_ratio`; tune
+`motion.BROW_Y` (size and sign) and the eye open ratio on the first run.
+
 ## Timings
 
 Not yet measured: I have no T4 here. Fill this in from the first real run (the notebook prints the

@@ -101,6 +101,44 @@ def build_driver(src: Path, plan: list[tuple[int, float, float]], out: Path, spe
     return out
 
 
+OPEN_RATIO_DEFAULT = 0.35
+# tune on first GPU run: how far the brow keypoints (LivePortrait indices 1 and 2) move in y for a full raise, and its sign.
+BROW_Y = -0.012
+BROW_KEYPOINTS = (1, 2)
+
+
+def rotation_matrices(pitch, yaw, roll):
+    """(n, 3, 3) from degrees, the same maths as LivePortrait's src.utils.camera.get_rotation_matrix."""
+    import numpy as np
+
+    p, y, r = (np.radians(np.asarray(a, dtype=np.float64)) for a in (pitch, yaw, roll))
+    o, z = np.ones_like(p), np.zeros_like(p)
+    rx = np.stack([o, z, z, z, np.cos(p), -np.sin(p), z, np.sin(p), np.cos(p)], -1).reshape(-1, 3, 3)
+    ry = np.stack([np.cos(y), z, np.sin(y), z, o, z, -np.sin(y), z, np.cos(y)], -1).reshape(-1, 3, 3)
+    rz = np.stack([np.cos(r), -np.sin(r), z, np.sin(r), np.cos(r), z, z, z, o], -1).reshape(-1, 3, 3)
+    return (rz @ ry @ rx).transpose(0, 2, 1)
+
+
+def build_template(track, open_ratio: float, rotation=rotation_matrices) -> dict:
+    """LivePortrait driving template (what a .pkl driving path loads) from a life.Track. With relative motion only the
+    differences from frame 0 matter: head rotation from the track, brows as a y offset on keypoints 1 and 2, eye openness
+    through c_eyes_lst (open_ratio x track.eye). Translation, scale and the other keypoints stay neutral."""
+    import numpy as np
+
+    R = rotation(track.pitch, track.yaw, track.roll).astype(np.float32)
+    motion = []
+    for i in range(track.n):
+        exp = np.zeros((1, 21, 3), np.float32)
+        for k in BROW_KEYPOINTS:
+            exp[0, k, 1] = BROW_Y * float(track.brow[i])
+        motion.append({"scale": np.ones((1, 1), np.float32), "R": R[i].reshape(1, 3, 3), "exp": exp,
+                       "t": np.zeros((1, 3), np.float32), "kp": np.zeros((1, 21, 3), np.float32),
+                       "x_s": np.zeros((1, 21, 3), np.float32)})
+    eyes = [np.full((1, 2), open_ratio * float(e), np.float32) for e in track.eye]
+    lips = [np.zeros((1, 1), np.float32) for _ in range(track.n)]
+    return {"n_frames": track.n, "output_fps": track.fps, "motion": motion, "c_eyes_lst": eyes, "c_lip_lst": lips}
+
+
 def probe_seconds(video: Path) -> float:
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
                        capture_output=True, text=True, check=True)
@@ -134,12 +172,66 @@ class Animator:
             flag_normalize_lip=True, driving_multiplier=PROFILE_AMPLITUDE.get(profile, 1.0),
         )
         self.pipeline.execute(args)
+        return self._finish(work, out)
+
+    @staticmethod
+    def _finish(work: Path, out: Path) -> Path:
         made = next(p for p in work.glob("*--*.mp4") if not p.name.endswith("_concat.mp4"))
         made.replace(out)
         for p in work.glob("*"):
             p.unlink(missing_ok=True)
         work.rmdir()
         return out
+
+    # ------------------------------------------------------------------ generated motion (spec real-call-realism RR-2)
+
+    def animate_track(self, face: Path, track, out: Path) -> Path:
+        """LivePortrait driven by a generated motion template instead of footage: eye retargeting (blinks), stitching and
+        paste-back onto the whole frame. GPU only; not run in tests."""
+        import pickle
+
+        work = out.parent / f"lp_{out.stem}"
+        work.mkdir(exist_ok=True)
+        template = build_template(track, self.open_ratio(face), self._rotation_fn())
+        pkl = work / "track.pkl"
+        with pkl.open("wb") as f:
+            pickle.dump(template, f)
+        args = self.ArgumentConfig(
+            source=str(face), driving=str(pkl), output_dir=str(work),
+            flag_pasteback=True, flag_do_crop=True, flag_stitching=True, flag_relative_motion=True,
+            flag_eye_retargeting=True, flag_lip_retargeting=False, flag_normalize_lip=False, flag_crop_driving_video=False,
+            flag_use_half_precision=True, driving_option="pose-friendly", animation_region="all", driving_multiplier=1.0,
+        )
+        self.pipeline.execute(args)
+        return self._finish(work, out)
+
+    def open_ratio(self, face: Path) -> float:
+        """How open the source's eyes are, from LivePortrait's own landmark ratio on the source crop. [OPEN_RATIO_DEFAULT]
+        when anything about it fails. Unverified on the pinned commit: check on the first GPU run."""
+        try:
+            import cv2
+            import numpy as np
+            cropper = self.pipeline.cropper
+            rgb = cv2.cvtColor(cv2.imread(str(face)), cv2.COLOR_BGR2RGB)
+            info = cropper.crop_source_image(rgb, cropper.crop_cfg)
+            eyes, _ = self.pipeline.live_portrait_wrapper.calc_ratio([info["lmk_crop"]])
+            return float(np.clip(np.mean(eyes), 0.15, 0.6))
+        except Exception:    # noqa: BLE001
+            return OPEN_RATIO_DEFAULT
+
+    @staticmethod
+    def _rotation_fn():
+        """LivePortrait's own get_rotation_matrix when it imports, else the numpy copy of it."""
+        try:
+            import torch
+            from src.utils.camera import get_rotation_matrix
+
+            def lp(pitch, yaw, roll):
+                f = lambda a: torch.tensor(a, dtype=torch.float32)
+                return get_rotation_matrix(f(pitch), f(yaw), f(roll)).cpu().numpy().reshape(-1, 3, 3)
+            return lp
+        except Exception:    # noqa: BLE001
+            return rotation_matrices
 
     def _driver(self, footage: Path, out: Path, seconds: float, profile: str) -> Path:
         rng = random.Random()

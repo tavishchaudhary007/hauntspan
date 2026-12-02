@@ -118,7 +118,9 @@ def test_every_endpoint_needs_the_lab_token(lab, headers):
 
 def test_health_with_the_token(lab):
     c, _, _ = lab
-    assert c.get("/health", headers=AUTH).json() == {"ready": True, "gpu": "Fake T4"}
+    h = c.get("/health", headers=AUTH).json()
+    assert h["ready"] is True and h["gpu"] == "Fake T4"
+    assert set(h["versions"]) == {"voice_conds", "face", "idle", "filler_take"}     # spec lab-call-phone-cache
 
 
 # ---------------------------------------------------------------- setup
@@ -183,6 +185,27 @@ def test_slow_sentence_falls_back_to_voice_over_the_idle_loop(lab):
     assert "voice_only" in models.calls
 
 
+def test_failed_stage_is_reported_and_the_stream_goes_on(lab):
+    # Spec lab-call-stuck-filler LS-3: an exception in a stage becomes {stage, error}; later sentences still render.
+    c, models, _ = lab
+    sid, _ = ready(c)
+    real = models.lipsync
+    calls = {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("CUDA out of memory")
+        return real(*a, **k)
+
+    models.lipsync = flaky
+    lines = speak(c, sid, ["First one breaks.", "Second one works."])
+    assert lines[0]["url"] is None and lines[0]["error"]["stage"] == "lipsync"
+    assert "CUDA out of memory" in lines[0]["error"]["error"]
+    assert lines[1]["url"] and "error" not in lines[1]
+    assert lines[-1] == {"done": True}
+
+
 def test_speak_checks_its_input(lab):
     c, _, _ = lab
     sid, _ = ready(c)
@@ -222,12 +245,14 @@ def test_delete_wipes_every_file(lab):
 
 def test_old_sessions_are_wiped_after_two_hours(tmp_path):
     now = [1000.0]
+    # Kept busy (a request every 10 min), a session still ends 2 h after it was made.
     store = SessionStore(tmp_path, clock=lambda: now[0])
     s = store.create()
     (s.root / "x.mp4").write_bytes(b"1")
-    now[0] += 2 * 3600 - 1
-    assert store.get(s.id) is not None
-    now[0] += 2
+    while now[0] + 600 < 1000.0 + 2 * 3600 - 1:
+        now[0] += 600
+        assert store.get(s.id) is not None
+    now[0] = 1000.0 + 2 * 3600 + 1
     assert store.get(s.id) is None and not s.root.exists()
 
 

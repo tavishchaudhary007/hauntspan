@@ -31,10 +31,20 @@ def test_pack_frame_has_colour_left_matte_right_and_no_background():
     assert right[0, 0, 0] == 0 and right[-1, -1, 0] == 0          # nobody in the corners
     assert left[0, 0].sum() == 0                                   # nothing outside the person's frame
     h0, w0 = left.shape[:2]
-    assert left[h0 // 2, w0 // 2].sum() > 0                        # straight colour inside
-    h, w = right.shape[:2]
-    assert right[h // 2, w // 2, 0] > 200                          # the person is white in the matte
+    # Spec real-call-fixes RC-2: the frame fits whole with its bottom on the picture's bottom.
+    x, y, w, h = composite.place((540, 720))
+    assert y + h == 1280 and w <= 720 and h <= 1280
+    cy, cx = y + int(360 * h / 720), x + int(270 * w / 540)        # the middle of the person's mask
+    assert left[cy, cx].sum() > 0                                  # straight colour inside
+    assert right[cy, cx, 0] > 200                                  # the person is white in the matte
     assert (right[..., 0] == right[..., 1]).all()                  # matte is grey
+
+
+def test_place_fits_whole_frame_bottom_anchored():
+    for size in [(540, 720), (720, 1280), (1024, 1024), (480, 1280)]:
+        x, y, w, h = composite.place(size)
+        assert x >= 0 and y >= 0 and x + w <= 720 and y + h == 1280
+        assert abs(w / h - size[0] / size[1]) < 0.01               # never stretched or cropped
 
 
 def test_feather_is_three_pixels_and_stays_in_range():

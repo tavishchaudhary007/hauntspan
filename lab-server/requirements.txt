@@ -18,6 +18,9 @@ transformers==4.46.3
 diffusers==0.29.0
 librosa==0.11.0
 soundfile==0.12.1
+# Aged voice (spec real-call-realism RR-1): Praat for pitch/formants/tempo, BS.1770 loudness. numpy 1.26 and scipy 1.13 below.
+praat-parselmouth==0.4.5
+pyloudnorm==0.1.1
 # Face points, segmentation (aging alignment, MuseTalk face box, compositing)
 mediapipe==0.10.21          # brings opencv-contrib-python (one cv2 only, so no separate opencv pin)
 # LivePortrait (requirements_base.txt at 9b294b3, onnxruntime for CUDA 12)

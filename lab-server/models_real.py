@@ -59,14 +59,36 @@ class RealModels:
     def tts(self, text, voice, timeline, out):
         return self.voice_model.speak(text, voice, timeline, out)
 
+    # ---------------------------------------------------------------- the phone cache (spec lab-call-phone-cache)
+
+    def save_voice_conds(self, voice, out):
+        """Chatterbox conditioning -> one safetensors file (never a pickle)."""
+        import voice_conds
+        if not hasattr(voice, "t3"):
+            raise RuntimeError("voice_conds needs the Chatterbox voice")
+        return voice_conds.dump(voice_conds.from_chatterbox(voice), out)
+
+    def load_voice_conds(self, path):
+        import voice_conds
+        return voice_conds.to_chatterbox(voice_conds.load(path))
+
     def animate(self, face, driving, seconds, out, profile="healthy"):
         return self.animator.animate(face, driving, seconds, out, profile)
 
     def lipsync(self, base, start_s, audio, out):
         return self.lips.lipsync(base, start_s, audio, out)
 
-    def composite(self, person, audio, out):
-        return self.comp.composite(person, audio, out)
+    def composite(self, person, audio, out, breath=None):
+        return self.comp.composite(person, audio, out, breath)
+
+    def age_voice(self, src, out, looks, real, seed):
+        """RR-1: the aged WAV; returns the settings used (a dict for call_meta.json)."""
+        import aged_voice
+        return aged_voice.as_dict(aged_voice.age_voice(src, out, looks, real, seed))
+
+    def animate_track(self, face, track, out):
+        """RR-2: LivePortrait driven by a generated motion track."""
+        return self.animator.animate_track(face, track, out)
 
     def voice_only(self, idle_composite, start_s, audio, out):
         """The idle loop from [start_s] with the voice over it (the 90 s timeout path)."""

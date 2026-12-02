@@ -29,18 +29,31 @@ def packed_size() -> tuple[int, int]:
 
 
 def place(person_size: tuple[int, int]) -> tuple[int, int, int, int]:
-    """(x, y, w, h) of the person's frame on the 720 x 1280 picture."""
+    """(x, y, w, h) of the person's frame on the 720 x 1280 picture (spec real-call-fixes RC-2): the whole frame
+    fits (never cropped), centred sideways, and its bottom edge sits on the picture's bottom edge, so a photo that
+    ends at the chest or waist reads as normal video-call framing instead of a body cut off in mid-air."""
     pw, ph = person_size
-    w = int(W * PERSON_WIDTH)
-    h = int(round(ph * w / pw))
+    s = min(W * PERSON_WIDTH / pw, H / ph)
+    w = int(round(pw * s)); h = int(round(ph * s))
     x = (W - w) // 2
-    y = int(H * PERSON_CENTRE_Y - h / 2)
+    y = H - h
     return x, y, w, h
 
 
 def feather(mask: np.ndarray, px: int = FEATHER_PX) -> np.ndarray:
     """Softens the matte edge, keeps it within 0..1."""
     return np.clip(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), px), 0.0, 1.0)
+
+
+def stretch_bottom(img: np.ndarray, amount: float) -> np.ndarray:
+    """Breathing (spec real-call-realism RR-2.1): stretches [img] vertically by (1 + amount) about its bottom row, which
+    stays where it is, so the shoulders and chest rise and the lower edge does not move."""
+    if amount <= 0:
+        return img
+    h, w = img.shape[:2]
+    k = 1.0 + amount
+    m = np.array([[1.0, 0.0, 0.0], [0.0, k, (h - 1) * (1.0 - k)]], np.float32)
+    return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
 def pack_frame(frame: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -76,19 +89,49 @@ class Compositor:
         res = self.seg.segment(img)
         return res.confidence_masks[0].numpy_view().astype(np.float32)
 
-    def composite(self, person: Path, audio: Path | None, out: Path) -> Path:
+    def composite(self, person: Path, audio: Path | None, out: Path, breath=None) -> Path:
+        """[breath]: optional per-frame stretch amounts (life.Track.breath); the last value is held past its end."""
         cap = cv2.VideoCapture(str(person))
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{PACKED_W}x{PACKED_H}", "-r", str(FPS), "-i", "-"]
         if audio is not None:
             cmd += ["-i", str(audio), "-c:a", "aac", "-shortest"]
         cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
         enc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        i = 0
         while True:
             ok, f = cap.read()
             if not ok:
                 break
-            enc.stdin.write(pack_frame(f, self.mask(f)).tobytes())
+            m = self.mask(f)
+            if breath is not None and len(breath):
+                b = float(breath[min(i, len(breath) - 1)])
+                f, m = stretch_bottom(f, b), stretch_bottom(m, b)
+            enc.stdin.write(pack_frame(f, m).tobytes())
+            i += 1
         cap.release()
         enc.stdin.close()
         enc.wait()
+        if audio is not None:
+            ensure_audio(out, audio)
         return out
+
+
+def has_audio(video: Path) -> bool:
+    """True when [video] has an audio stream (ffprobe)."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(video)],
+                       capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.strip() != ""
+
+
+def ensure_audio(video: Path, audio: Path) -> None:
+    """Spec real-call-fixes RC-1.1: a spoken clip must carry its voice. When the encode dropped it, mux the WAV
+    back in (video copied, AAC audio, -shortest keeps them in step) and say so loudly in the log."""
+    if has_audio(video):
+        return
+    print(f"[audio] {video.name} had no audio stream: muxing {audio.name} back in", flush=True)
+    fixed = video.with_name(video.stem + ".withaudio.mp4")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
+                    "-c:v", "copy", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(fixed)], check=True)
+    fixed.replace(video)
+    if not has_audio(video):
+        raise RuntimeError(f"{video.name} still has no audio after the remux")

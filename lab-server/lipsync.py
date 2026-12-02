@@ -15,12 +15,12 @@ import numpy as np
 
 FPS = 25
 
-
-@dataclass
 # Mouth-only blending (FSV2-4.3): MuseTalk's defaults are 90 px cheeks and the top at 0.5 of the face box.
 MOUTH_CHEEK_WIDTH = 50
 MOUTH_UPPER_BOUNDARY = 0.62
 
+
+@dataclass
 class Avatar:
     frames: list
     coords: list

@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures as cf
+import hashlib
 import hmac
+import inspect
 import json
 import os
 import shutil
 import threading
+import time
+import traceback
 from pathlib import Path
 from typing import Iterator, Protocol
 
@@ -24,12 +28,53 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from cache import TIMELINES, Session, SessionStore, clip_key, split_sentences, valid_clip_name
+import archive
+import captions
+import voice as voice_mod
 
 SENTENCE_TIMEOUT_S = 90.0
 MAX_SENTENCES = 6
 MAX_SENTENCE_CHARS = 400
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024
-IDLE_SECONDS = 10.0
+IDLE_SECONDS = 10.0          # the footage-driven base clip (fallback path)
+IDLE_LOOP_S = 8.0            # the generated idle loop (spec real-call-realism RR-2.2)
+# Spec lab-call-phone-cache: bump when a cached item's layout or recipe changes (every phone rebuilds it).
+CACHE_FORMAT = "cache-1"
+
+
+def age_voice_on() -> bool:
+    """RR-1.5: env AGE_VOICE, default on."""
+    return os.environ.get("AGE_VOICE", "1") != "0"
+
+
+def idle_life_on() -> bool:
+    """RR-2: env IDLE_LIFE, default on."""
+    return os.environ.get("IDLE_LIFE", "1") != "0"
+
+
+def _seed(key: str) -> int:
+    return int(key[:8], 16)
+
+
+def _note(tag: str, e: Exception) -> None:
+    print(f"[{tag}] fallback: {type(e).__name__}: {str(e)[:120]}", flush=True)
+
+
+def mark(progress: dict | None, stage: str, tag: str = "") -> None:
+    """Spec lab-call-stuck-filler LS-3: which stage a sentence is in, with the time since the last one. Never the
+    sentence text, the token or the voice."""
+    if progress is None:
+        return
+    now = time.time()
+    last, prev = progress.get("t", now), progress.get("stage", "start")
+    progress["stage"], progress["t"] = stage, now
+    print(f"[speak] {tag} {prev} done in {now - last:.1f} s -> {stage}", flush=True)
+
+
+def stage_error(progress: dict | None, e: BaseException) -> dict:
+    """LS-3: the JSON the app gets for a failed sentence; the full traceback goes to the server log."""
+    traceback.print_exc()
+    return {"stage": (progress or {}).get("stage", "unknown"), "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
 # Filler clips per timeline (FR-A.5): (name, text or None for a silent clip, seconds when silent).
 FILLERS: list[tuple[str, str | None, float]] = [
@@ -91,6 +136,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     app = FastAPI(title="Hauntspan lab", docs_url=None, redoc_url=None, openapi_url=None)
     # One GPU: model work runs on a single worker so jobs never fight for memory.
     gpu = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
+    # CPU work (the parselmouth ageing) runs here, so the GPU queue is never held by it (spec lab-call-phone-cache PC-5).
+    cpu = cf.ThreadPoolExecutor(max_workers=2, thread_name_prefix="cpu")
     setup_pool = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="setup")
     prerender_jobs: dict[str, dict] = {}
     jobs_lock = threading.Lock()
@@ -108,11 +155,54 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     def url(s: Session, name: str) -> str:
         return f"/clips/{s.id}/{name}"
 
+    meta_lock = threading.Lock()
+
+    def update_meta(s: Session, section: str, tl: str, data: dict) -> None:
+        """call_meta.json in the session folder (RR-1.6, RR-2): {section: {timeline: data}}."""
+        with meta_lock:
+            p = s.path("call_meta.json")
+            try:
+                meta = json.loads(p.read_text())
+            except (OSError, ValueError):
+                meta = {}
+            meta.setdefault(section, {})[tl] = data
+            p.write_text(json.dumps(meta))
+
+    def composite_with(person: Path, audio: Path | None, out: Path, breath=None) -> Path:
+        """Breathing goes to the compositor only when its composite accepts it (the test fakes do not)."""
+        if breath is not None and "breath" in inspect.signature(models.composite).parameters:
+            return models.composite(person, audio, out, breath=breath)
+        return models.composite(person, audio, out)
+
+    def render_idle_loop(s: Session, tl: str, face: Path, age: float | None = None) -> Path:
+        """RR-2.2: the 8 s generated idle loop, composited with breathing, under the old idle file name. [age]: the
+        bucket age for a cached build (spec lab-call-phone-cache PC-4), else the exact looks age."""
+        import aged_voice, life
+        st = aged_voice.strength(age if age is not None else s.ages[tl], s.ages.get("chronological", s.ages[tl]))
+        tr = life.track(IDLE_LOOP_S, life.FPS, _seed(clip_key(s.id, tl, "idle")), st, loop=True)
+        raw = gpu.submit(models.animate_track, face, tr, s.path(f"{tl}_idleraw.mp4")).result()
+        clip = gpu.submit(composite_with, raw, None, s.path(f"{tl}_idle.mp4"), tr.breath).result()
+        raw.unlink(missing_ok=True)
+        update_meta(s, "idle_life", tl, tr.meta())
+        return clip
+
     # ------------------------------------------------------------------ health
 
     @app.get("/health", dependencies=[Depends(auth)])
     def health() -> dict:
-        return models.status()
+        return {**models.status(), "versions": cache_versions()}
+
+    def cache_versions() -> dict:
+        """Spec lab-call-phone-cache PC-2: what each cached item kind was built with. A phone item with another version
+        is rebuilt whole, never mixed."""
+        st = models.status() if hasattr(models, "status") else {}
+        m = st.get("models", {}) if isinstance(st, dict) else {}
+        return {
+            "voice_conds": f"{m.get('voice', 'voice')}/{CACHE_FORMAT}",
+            "face": f"{m.get('aging', 'aging')}/{CACHE_FORMAT}",
+            "idle": f"{m.get('motion', 'motion')}+{m.get('composite', 'composite')}/life-1/{CACHE_FORMAT}",
+            "filler_take": f"{m.get('voice', 'voice')}/raw/{CACHE_FORMAT}",
+        }
 
     # ------------------------------------------------------------------ setup
 
@@ -143,7 +233,15 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             for tl in TIMELINES:
                 aged = gpu.submit(models.age, photo, chron, s.ages[tl], s.path(f"{tl}_face.png")).result(); step(f"aging_{tl}")
                 base = gpu.submit(models.animate, aged, driving, IDLE_SECONDS, s.path(f"{tl}_base.mp4"), s.profile(tl)).result(); step(f"motion_{tl}")
-                idle = gpu.submit(models.composite, base, None, s.path(f"{tl}_idle.mp4")).result(); step(f"idle_{tl}")
+                idle = None
+                if idle_life_on() and hasattr(models, "animate_track"):
+                    try:
+                        idle = render_idle_loop(s, tl, aged)
+                    except Exception as e:     # noqa: BLE001 - setup never fails because of idle life (RR-2.6)
+                        _note("idle-life", e)
+                if idle is None:
+                    idle = gpu.submit(models.composite, base, None, s.path(f"{tl}_idle.mp4")).result()
+                step(f"idle_{tl}")
                 s.clips[tl] = {"idle": idle.name}
                 s.cursor[tl] = 0.0
                 for name, text, seconds in FILLERS:
@@ -221,37 +319,320 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         clips = {tl: {k: url(s, f) for k, f in c.items()} for tl, c in s.clips.items()} if s.done else {}
         return {"session_id": s.id, "stage": s.stage, "progress": round(s.progress, 3), "done": s.done, "error": s.error, "clips": clips}
 
+    # ------------------------------------------------------------------ phone cache (spec lab-call-phone-cache)
+
+    # Fillers whose voice is cached as a raw take (silent fillers need no take).
+    TAKE_FILLERS = [(n, t) for n, t, _ in FILLERS if t is not None]
+    MAGIC = {".png": (0, b"\x89PNG\r\n\x1a\n"), ".jpg": (0, b"\xff\xd8\xff"), ".mp4": (4, b"ftyp"), ".wav": (0, b"RIFF"), ".safetensors": (8, b"{")}
+
+    def bucket_of(age: float) -> int:
+        """PC-4: the looks age rounded down to an even number (81 -> 80, 82 -> 82)."""
+        return int(age // 2) * 2
+
+    def take_path(s: Session, tl: str, name: str) -> Path:
+        return s.path(f"{tl}_take_{name}.wav")
+
+    def cache_items(s: Session) -> dict[str, Path]:
+        """Every cacheable item of the session by its phone name (what /build can hand back)."""
+        items = {"voice_conds": s.path("voice_conds.safetensors")}
+        for tl in TIMELINES:
+            b = s.buckets.get(tl)
+            items[f"{tl}/{b}/face"] = s.path(f"{tl}_face.png")
+            items[f"{tl}/{b}/idle"] = s.path(f"{tl}_idle.mp4")
+            for n, _ in TAKE_FILLERS:
+                items[f"{tl}/{b}/take_{n}"] = take_path(s, tl, n)
+        return items
+
+    def cache_missing(s: Session) -> list[str]:
+        out = [] if s.voice is not None else ["voice_conds"]
+        return out + [k for k, p in cache_items(s).items() if k != "voice_conds" and not p.exists()]
+
+    def save_checked(f: UploadFile, dest: Path) -> Path:
+        """PC-6: an allowed type (by the destination's name), under the size cap, and the right file signature."""
+        try:
+            archive.safe_name(dest.name)
+        except archive.UnsafeFile as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        save_upload(f, dest)
+        off, sig = MAGIC.get(dest.suffix.lower(), (0, b""))
+        with dest.open("rb") as h:
+            head = h.read(off + len(sig))
+        if sig and head[off:off + len(sig)] != sig:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"{dest.suffix} file is not what it says")
+        return dest
+
+    def load_voice_conds(s: Session, p: Path) -> None:
+        loader = getattr(models, "load_voice_conds", None)
+        s.voice = gpu.submit(loader, p).result() if loader is not None else p
+
+    def check_ages(*ages: float) -> None:
+        for v in ages:
+            if not (10.0 <= v <= 110.0):
+                raise HTTPException(status_code=400, detail="ages must be 10 to 110")
+
+    @app.post("/session/open", dependencies=[Depends(auth)])
+    def session_open(
+        consent_clip: UploadFile = File(...),
+        voice_conds: UploadFile | None = File(default=None),
+        chronological: float = Form(...),
+        as_is: float = Form(...),
+        fixed: float = Form(...),
+        declining: str = Form(default="as_is"),
+    ) -> dict:
+        """PC-6: a session from the phone's cache. The consent clip is kept with the session only, and its record (hash,
+        time) is what the lab relies on; voice_conds is loaded once."""
+        check_ages(chronological, as_is, fixed)
+        if declining not in TIMELINES:
+            raise HTTPException(status_code=400, detail="unknown declining timeline")
+        s = store.create()
+        s.cached = True
+        s.ages = {"chronological": chronological, "as_is": max(as_is, chronological), "fixed": max(fixed, chronological)}
+        s.declining = declining
+        s.buckets = {tl: bucket_of(s.ages[tl]) for tl in TIMELINES}
+        try:
+            c = save_checked(consent_clip, s.path("consent.wav"))
+            s.consent = {"sha256": hashlib.sha256(c.read_bytes()).hexdigest(), "received": time.time()}
+            if voice_conds is not None:
+                load_voice_conds(s, save_checked(voice_conds, s.path("voice_conds.safetensors")))
+        except Exception:
+            store.wipe(s.id)
+            raise
+        print(f"[cache] {s.id[:6]} opened, voice_conds {'yes' if s.voice is not None else 'no'}, buckets {s.buckets}", flush=True)
+        return {"session_id": s.id, "versions": cache_versions(), "buckets": s.buckets, "missing": cache_missing(s)}
+
+    @app.post("/session/bucket", dependencies=[Depends(auth)])
+    def session_bucket(
+        session_id: str = Form(...),
+        timeline: str = Form(...),
+        bucket: int = Form(...),
+        face: UploadFile | None = File(default=None),
+        idle: UploadFile | None = File(default=None),
+        takes: list[UploadFile] = File(default=[]),
+    ) -> dict:
+        """PC-6: one bucket set per request (a failed one is retried alone); loaded into the session once."""
+        s = session_or_404(session_id)
+        if timeline not in TIMELINES:
+            raise HTTPException(status_code=400, detail="unknown timeline")
+        if s.buckets.get(timeline) != bucket:
+            raise HTTPException(status_code=409, detail="not this call's bucket")
+        t0 = time.time()
+        if face is not None:
+            save_checked(face, s.path(f"{timeline}_face.png"))
+        if idle is not None:
+            save_checked(idle, s.path(f"{timeline}_idle.mp4"))
+        names = {n for n, _ in TAKE_FILLERS}
+        for t in takes:
+            try:
+                n = Path(archive.safe_name(t.filename or "")).stem.removeprefix("take_")
+            except archive.UnsafeFile as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            if n not in names:
+                raise HTTPException(status_code=400, detail="unknown filler take")
+            save_checked(t, take_path(s, timeline, n))
+        print(f"[cache] {s.id[:6]} {timeline} bucket {bucket} loaded in {time.time() - t0:.1f} s", flush=True)
+        return {"missing": cache_missing(s)}
+
+    def run_build(s: Session, photo: Path | None, sample: Path | None, footage: Path | None) -> None:
+        """PC-6: builds only what is missing, then renders this call's fillers from the raw takes with the exact age."""
+        t0 = time.time()
+        try:
+            need = cache_missing(s)
+            steps = len(need) + len(TIMELINES) * len(FILLERS) + 1
+            done = 0
+
+            def step(stage: str) -> None:
+                nonlocal done
+                done += 1
+                s.stage, s.progress = stage, min(0.99, done / steps)
+
+            if "voice_conds" in need:
+                s.stage = "voice"
+                s.voice = gpu.submit(models.voice, sample, s.root).result()
+                saver = getattr(models, "save_voice_conds", None)
+                if saver is not None:
+                    gpu.submit(saver, s.voice, s.path("voice_conds.safetensors")).result()
+                step("voice")
+            chron = s.ages.get("chronological", 0.0)
+            for tl in TIMELINES:
+                b = s.buckets[tl]
+                face = s.path(f"{tl}_face.png")
+                if not face.exists():
+                    s.stage = f"aging_{tl}"
+                    gpu.submit(models.age, photo, chron, max(float(b), chron), face).result(); step(f"aging_{tl}")
+                idle = s.path(f"{tl}_idle.mp4")
+                if not idle.exists():
+                    s.stage = f"idle_{tl}"
+                    if idle_life_on() and hasattr(models, "animate_track"):
+                        render_idle_loop(s, tl, face, age=float(b))
+                    elif footage is not None:
+                        base = gpu.submit(models.animate, face, footage, IDLE_SECONDS, s.path(f"{tl}_base.mp4"), s.profile(tl)).result()
+                        gpu.submit(models.composite, base, None, idle).result()
+                    else:
+                        raise RuntimeError("the idle loop needs IDLE_LIFE on, or the script video")
+                    step(f"idle_{tl}")
+                for n, text in TAKE_FILLERS:
+                    take = take_path(s, tl, n)
+                    if not take.exists():
+                        s.stage = f"take_{tl}"
+                        gpu.submit(models.tts, text, s.voice, "healthy", take).result(); step(f"take_{tl}")
+            print(f"[cache] {s.id[:6]} built {len(need)} items in {time.time() - t0:.1f} s", flush=True)
+            # This call's fillers: never cached as clips (their voice follows the exact age, PC-3).
+            for tl in TIMELINES:
+                idle = s.path(f"{tl}_idle.mp4")
+                s.clips[tl] = {"idle": idle.name}
+                s.cursor[tl] = 0.0
+                for name, text, seconds in FILLERS:
+                    s.stage = f"fillers_{tl}"
+                    if text is None:
+                        clip = gpu.submit(models.silent_segment, idle, 0.0, seconds, s.path(f"{tl}_{name}.mp4")).result()
+                    else:
+                        clip = render_sentence(s, tl, text, name=f"{tl}_{name}", raw_take=take_path(s, tl, name))
+                    s.clips[tl][name] = clip.name
+                    step(f"fillers_{tl}")
+            s.stage, s.progress, s.done = "ready", 1.0, True
+            print(f"[cache] {s.id[:6]} ready in {time.time() - t0:.1f} s", flush=True)
+        except Exception as e:     # noqa: BLE001 - the phone only needs the stage that failed
+            traceback.print_exc()
+            s.error = f"{s.stage}: {type(e).__name__}"
+        finally:
+            for p in (photo, sample, footage):
+                if p is not None:
+                    p.unlink(missing_ok=True)
+
+    @app.post("/build", dependencies=[Depends(auth)])
+    def build(
+        session_id: str = Form(...),
+        photo: UploadFile | None = File(default=None),
+        script_video: UploadFile | None = File(default=None),
+        voice_sample: UploadFile | None = File(default=None),
+    ) -> dict:
+        """PC-6: the recording comes only when voice_conds or a face is missing; the under-18 check runs on every face
+        build. Progress and the result: GET /build/{id} (same as /setup/{id}, plus the built items)."""
+        s = session_or_404(session_id)
+        need = cache_missing(s)
+        needs_face = any(k.endswith("/face") for k in need)
+        p = save_checked(photo, s.path("upload_photo.png" if (photo.filename or "").lower().endswith(".png") else "upload_photo.jpg")) \
+            if photo is not None and needs_face else None
+        if needs_face and p is None:
+            raise HTTPException(status_code=400, detail="photo needed to age the face")
+        if p is not None:
+            est = getattr(models, "estimate_age", None)
+            if est is not None:
+                try:
+                    looks_age = gpu.submit(est, p).result()
+                except Exception:      # noqa: BLE001 - an estimator failure must not leak details
+                    looks_age = None
+                if looks_age is not None and looks_age < MIN_AGE:
+                    store.wipe(s.id)
+                    raise HTTPException(status_code=422, detail="under_18")
+        footage = save_checked(script_video, s.path("upload_driving.mp4")) if script_video is not None else None
+        sample = None
+        if "voice_conds" in need:
+            if voice_sample is not None:
+                sample = save_checked(voice_sample, s.path("upload_voice.wav"))
+            elif footage is not None and hasattr(models, "extract_audio"):
+                sample = models.extract_audio(footage, s.path("upload_voice.wav"))
+            else:
+                raise HTTPException(status_code=400, detail="the recording is needed to build voice_conds")
+        s.done, s.error, s.stage, s.progress = False, None, "queued", 0.0
+        setup_pool.submit(run_build, s, p, sample, footage)
+        return {"session_id": s.id, "status_url": f"/build/{s.id}", "missing": need}
+
+    @app.get("/build/{sid}", dependencies=[Depends(auth)])
+    def build_status(sid: str) -> dict:
+        st = setup_status(sid)
+        s = session_or_404(sid)
+        st["items"] = {k: url(s, p.name) for k, p in cache_items(s).items() if p.exists()} if s.done else {}
+        return st
+
+    @app.post("/session/close", dependencies=[Depends(auth)])
+    def session_close(session_id: str = Form(...)) -> dict:
+        """PC-6: everything of the session, the consent clip included, is deleted now."""
+        return {"deleted": store.wipe(session_id)}
+
     # ------------------------------------------------------------------ speak
 
-    def render_sentence(s: Session, tl: str, text: str, name: str | None = None) -> Path:
-        """TTS, lip sync on the next idle segment, composite. Cached by session, timeline and text."""
+    def render_with_life(s: Session, tl: str, text: str, key: str, wav: Path, out: Path, progress: dict | None = None, tag: str = "") -> Path:
+        """RR-2.3: this line's own motion (blinks off its stress peaks, nods on them, brows on a question), then MuseTalk
+        lip-syncs it from frame 0, then the composite with breathing."""
+        import aged_voice, life
+        x, sr = aged_voice.read_wav(wav)
+        st = aged_voice.strength(s.ages[tl], s.ages.get("chronological", s.ages[tl]))
+        question = text.rstrip(" \"'\u201d\u2019)").endswith("?")
+        tr = life.track(models.duration(wav) + 0.12, life.FPS, _seed(key), st, peaks=life.energy_peaks(x, sr), question=question)
+        mark(progress, "motion", tag)
+        moving = gpu.submit(models.animate_track, s.path(f"{tl}_face.png"), tr, s.path(f"life_{key}.mp4")).result()
+        mark(progress, "lipsync", tag)
+        person = gpu.submit(models.lipsync, moving, 0.0, wav, s.path(f"lip_{key}.mp4")).result()
+        mark(progress, "composite", tag)
+        clip = gpu.submit(composite_with, person, wav, out, tr.breath).result()
+        moving.unlink(missing_ok=True)
+        person.unlink(missing_ok=True)
+        return clip
+
+    def render_sentence(s: Session, tl: str, text: str, name: str | None = None, progress: dict | None = None, tag: str = "",
+                        raw_take: Path | None = None) -> Path:
+        """TTS, lip sync on the next idle segment, composite. Cached by session, timeline and text. [raw_take]: a filler's
+        cached un-aged voice take (spec lab-call-phone-cache PC-3): used instead of TTS, then aged with the exact age."""
         key = clip_key(s.id, tl, text)
         out = s.path(f"{name or 'say_' + key}.mp4")
         if out.exists():
             return out
-        wav = gpu.submit(models.tts, text, s.voice, s.profile(tl), s.path(f"tts_{key}.wav")).result()
+        wav = s.path(f"tts_{key}.wav")
+        mark(progress, "tts", tag)
+        if age_voice_on() and hasattr(models, "age_voice"):
+            # RR-1.5: the aged voice replaces the old per-profile shift, so TTS gives the unshifted voice.
+            if raw_take is not None:
+                raw = s.path(f"tts_{key}_raw.wav"); shutil.copyfile(raw_take, raw)
+            else:
+                raw = gpu.submit(models.tts, text, s.voice, "healthy", s.path(f"tts_{key}_raw.wav")).result()
+            mark(progress, "age_voice", tag)
+            try:
+                # PC-5: on the CPU pool, so the GPU is free for other work meanwhile. Always the exact looks age.
+                info = cpu.submit(models.age_voice, raw, wav, s.ages[tl], s.ages.get("chronological", s.ages[tl]), _seed(key)).result()
+                update_meta(s, "age_voice", tl, info)
+            except Exception as e:     # noqa: BLE001 - the old shift keeps the call working
+                _note("age-voice", e)
+                voice_mod.shift(raw, s.profile(tl), wav)
+        elif raw_take is not None:
+            voice_mod.shift(raw_take, s.profile(tl), wav)
+        else:
+            wav = gpu.submit(models.tts, text, s.voice, s.profile(tl), wav).result()
+        if idle_life_on() and hasattr(models, "animate_track"):
+            try:
+                return render_with_life(s, tl, text, key, wav, out, progress, tag)
+            except Exception as e:     # noqa: BLE001 - the old base + cursor path below (RR-2.6)
+                traceback.print_exc()
+                _note("idle-life", e)
+                print(f"[fallback] {tag} {(progress or {}).get('stage', 'motion')}: footage-driven motion, reason {type(e).__name__}: {str(e)[:120]}", flush=True)
         with s.lock:
             start = s.cursor.get(tl, 0.0)
             s.cursor[tl] = (start + models.duration(wav)) % IDLE_SECONDS
+        mark(progress, "lipsync", tag)
         person = gpu.submit(models.lipsync, s.path(f"{tl}_base.mp4"), start, wav, s.path(f"lip_{key}.mp4")).result()
+        mark(progress, "composite", tag)
         clip = gpu.submit(models.composite, person, wav, out).result()
         person.unlink(missing_ok=True)
         return clip
 
-    def render_or_fallback(s: Session, tl: str, text: str) -> tuple[Path | None, bool]:
-        """(clip, lipsynced). After the timeout: the voice over the idle loop, else nothing."""
+    def render_or_fallback(s: Session, tl: str, text: str, progress: dict | None = None, tag: str = "") -> tuple[Path | None, bool]:
+        """(clip, lipsynced). After the timeout: the voice over the idle loop, else nothing. A failure in a stage is
+        raised to the caller (LS-3: never silent)."""
         key = clip_key(s.id, tl, text)
         cached = s.path(f"say_{key}.mp4")
         if cached.exists():
             return cached, True
-        fut = cf.ThreadPoolExecutor(max_workers=1).submit(render_sentence, s, tl, text)
+        fut = cf.ThreadPoolExecutor(max_workers=1).submit(render_sentence, s, tl, text, None, progress, tag)
         try:
             return fut.result(timeout=sentence_timeout), True
         except cf.TimeoutError:
             wav = s.path(f"tts_{key}.wav")
+            print(f"[fallback] {tag} {(progress or {}).get('stage', 'unknown')}: voice over the idle loop, reason no clip after {sentence_timeout:.0f} s"
+                  + ("" if wav.exists() else " and no voice yet"), flush=True)
             if wav.exists():
                 out = s.path(f"voice_{key}.mp4")
-                return models.voice_only(s.path(f"{tl}_idle.mp4"), s.cursor.get(tl, 0.0), wav, out), False
+                return models.voice_only(s.path(f"{tl}_idle.mp4"), s.cursor.get(tl, 0.0) % IDLE_LOOP_S, wav, out), False
             return None, False
 
     def check_sentences(sentences: list[str]) -> list[str]:
@@ -268,12 +649,55 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         if not s.done:
             raise HTTPException(status_code=409, detail="setup not finished")
         sentences = check_sentences(req.sentences)
+        tag0 = f"{s.id[:6]} {req.timeline}"
+        print(f"[speak] {tag0} {len(sentences)} sentences ({sum(len(x) for x in sentences)} chars)", flush=True)
 
         def lines() -> Iterator[bytes]:
-            # One JSON line per sentence, in order, as soon as each is ready (chunked response).
+            # One JSON line per sentence, in order, as soon as each is ready (chunked response). Each carries the
+            # Whisper word times of its voice (captions.json next to the clip), [] when Whisper is not installed.
+            # LS-3: a sentence that fails says which stage broke ({stage, error}); the stream itself never breaks.
+            # PC-5: the next line starts rendering as soon as this one is ready, while its captions are made and the
+            # phone plays it. Same order, same sentences, same contract.
+            look = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="ahead")
+            progs = [{"stage": "queued", "t": time.time()} for _ in sentences]
+
+            def job(k: int):
+                progs[k]["t"] = time.time()
+                return render_or_fallback(s, req.timeline, sentences[k], progs[k], f"{tag0} #{k}")
+
+            nxt = None
             for i, text in enumerate(sentences):
-                clip, synced = render_or_fallback(s, req.timeline, text)
-                yield (json.dumps({"index": i, "text": text, "url": url(s, clip.name) if clip else None, "lipsync": synced}) + "\n").encode()
+                progress = progs[i]
+                tag = f"{tag0} #{i}"
+                t0 = time.time()
+                try:
+                    clip, synced = nxt.result() if nxt is not None else job(i)
+                except Exception as e:     # noqa: BLE001 - reported to the phone as {stage, error}
+                    nxt = look.submit(job, i + 1) if i + 1 < len(sentences) else None
+                    err = stage_error(progress, e)
+                    print(f"[speak] {tag} FAILED at {err['stage']}: {err['error']}", flush=True)
+                    yield (json.dumps({"index": i, "text": text, "url": None, "lipsync": False, "words": [], "error": err}) + "\n").encode()
+                    continue
+                nxt = look.submit(job, i + 1) if i + 1 < len(sentences) else None
+                words: list = []
+                if clip:
+                    key = clip_key(s.id, req.timeline, text)
+                    wav = s.path(f"tts_{key}.wav")
+                    side = s.path(f"{clip.stem}.captions.json")
+                    try:
+                        if side.exists():
+                            words = json.loads(side.read_text())
+                        elif wav.exists():
+                            words = captions.save(wav, side)
+                    except Exception:      # noqa: BLE001 - captions are optional; the app estimates them
+                        traceback.print_exc()
+                        words = []
+                print(f"[speak] {tag} ready in {time.time() - t0:.1f} s, clip {'yes' if clip else 'none'}, lipsync {synced}", flush=True)
+                line = {"index": i, "text": text, "url": url(s, clip.name) if clip else None, "lipsync": synced, "words": words}
+                if not clip:
+                    line["error"] = {"stage": progress.get("stage", "unknown"), "error": "no clip before the sentence timeout"}
+                yield (json.dumps(line) + "\n").encode()
+            look.shutdown(wait=False)
             yield (json.dumps({"done": True}) + "\n").encode()
 
         return StreamingResponse(lines(), media_type="application/x-ndjson")
@@ -355,7 +779,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     # Hourly sweep, so idle sessions vanish after 2 hours even without requests.
     def sweeper() -> None:
         while True:
-            threading.Event().wait(600)
+            threading.Event().wait(60)      # the 15 min idle wipe is checked every minute
             store.sweep()
 
     threading.Thread(target=sweeper, daemon=True, name="sweeper").start()

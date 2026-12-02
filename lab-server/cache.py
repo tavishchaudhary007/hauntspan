@@ -17,8 +17,10 @@ from pathlib import Path
 
 TIMELINES = ("as_is", "fixed")
 SESSION_TTL_S = 2 * 60 * 60
+# Spec lab-call-phone-cache PC-6: everything of a session goes 15 min after its last request.
+SESSION_IDLE_S = 15 * 60
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-_CLIP_NAME = re.compile(r"^[a-z0-9_]{1,40}\.(mp4|wav|png)$")
+_CLIP_NAME = re.compile(r"^[a-z0-9_]{1,40}\.(mp4|wav|png|safetensors)$")
 
 
 def normalize_text(text: str) -> str:
@@ -86,6 +88,12 @@ class Session:
     # Which timeline is the declining self: it speaks slower and moves with damped amplitude.
     declining: str = "as_is"
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Spec lab-call-phone-cache: the last request (15 min idle wipe), the age bucket per timeline, and the consent record
+    # (sha256, time) kept instead of trusting the file; True when the session was opened from the phone's cache.
+    last_used: float = 0.0
+    buckets: dict[str, int] = field(default_factory=dict)
+    consent: dict = field(default_factory=dict)
+    cached: bool = False
 
     def profile(self, timeline: str) -> str:
         """"declining" or "healthy": the voice and motion profile of a timeline."""
@@ -96,12 +104,14 @@ class Session:
 
 
 class SessionStore:
-    """Session folders under [root]. Old sessions are wiped after [ttl] seconds."""
+    """Session folders under [root]. A session is wiped after [idle] seconds without a request (spec
+    lab-call-phone-cache: 15 min) or [ttl] seconds after it was made, whichever comes first."""
 
-    def __init__(self, root: Path, ttl: float = SESSION_TTL_S, clock=time.time):
+    def __init__(self, root: Path, ttl: float = SESSION_TTL_S, clock=time.time, idle: float = SESSION_IDLE_S):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.ttl = ttl
+        self.idle = idle
         self.clock = clock
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
@@ -110,7 +120,8 @@ class SessionStore:
         sid = secrets.token_urlsafe(18)
         root = self.root / sid
         root.mkdir(parents=True)
-        s = Session(id=sid, root=root, created=self.clock())
+        now = self.clock()
+        s = Session(id=sid, root=root, created=now, last_used=now)
         with self._lock:
             self._sessions[sid] = s
         return s
@@ -120,7 +131,10 @@ class SessionStore:
             return None
         self.sweep()
         with self._lock:
-            return self._sessions.get(sid)
+            s = self._sessions.get(sid)
+            if s is not None:
+                s.last_used = self.clock()
+            return s
 
     def wipe(self, sid: str) -> bool:
         with self._lock:
@@ -132,10 +146,11 @@ class SessionStore:
         return existed
 
     def sweep(self) -> int:
-        """Wipes sessions older than the TTL. Returns how many were wiped."""
+        """Wipes sessions idle too long or past the TTL. Returns how many were wiped."""
         now = self.clock()
         with self._lock:
-            old = [sid for sid, s in self._sessions.items() if now - s.created > self.ttl]
+            old = [sid for sid, s in self._sessions.items()
+                   if now - s.created > self.ttl or now - (s.last_used or s.created) > self.idle]
         for sid in old:
             self.wipe(sid)
         return len(old)
