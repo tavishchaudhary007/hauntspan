@@ -202,6 +202,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             "face": f"{m.get('aging', 'aging')}/{CACHE_FORMAT}",
             "idle": f"{m.get('motion', 'motion')}+{m.get('composite', 'composite')}/life-1/{CACHE_FORMAT}",
             "filler_take": f"{m.get('voice', 'voice')}/raw/{CACHE_FORMAT}",
+            # PC-9.1: a rendered filler clip depends on the voice, the aging, the motion and the composite code.
+            "filler_clip": f"{m.get('voice', 'voice')}+{m.get('aging', 'aging')}+{m.get('motion', 'motion')}+{m.get('composite', 'composite')}/life-1/clip/{CACHE_FORMAT}",
         }
 
     # ------------------------------------------------------------------ setup
@@ -409,6 +411,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         face: UploadFile | None = File(default=None),
         idle: UploadFile | None = File(default=None),
         takes: list[UploadFile] = File(default=[]),
+        clips: list[UploadFile] = File(default=[]),
+        filler_age: float | None = Form(default=None),
     ) -> dict:
         """PC-6: one bucket set per request (a failed one is retried alone); loaded into the session once."""
         s = session_or_404(session_id)
@@ -430,6 +434,20 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             if n not in names:
                 raise HTTPException(status_code=400, detail="unknown filler take")
             save_checked(t, take_path(s, timeline, n))
+        # PC-9.1: a filler clip rendered ahead of the call, used as is. A voiced clip carries the exact looks age it was
+        # aged with and is refused for any other age; the silent nod uses only the idle clip, so it carries no age.
+        for c in clips:
+            try:
+                n = Path(archive.safe_name(c.filename or "")).stem.removeprefix("filler_clip_")
+            except archive.UnsafeFile as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            spec = {fn: ft for fn, ft, _ in FILLERS}
+            if n not in spec:
+                raise HTTPException(status_code=400, detail="unknown filler clip")
+            if spec[n] is not None and (filler_age is None or round(filler_age, 1) != round(s.ages[timeline], 1)):
+                raise HTTPException(status_code=409, detail="a filler clip is for another age")
+            save_checked(c, s.path(f"{timeline}_{n}.mp4"))
+            print(f"[cache] {s.id[:6]} {timeline} filler clip {n} reused", flush=True)
         print(f"[cache] {s.id[:6]} {timeline} bucket {bucket} loaded in {time.time() - t0:.1f} s", flush=True)
         return {"missing": cache_missing(s)}
 
@@ -456,6 +474,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             chron = s.ages.get("chronological", 0.0)
             for tl in TIMELINES:
                 b = s.buckets[tl]
+                tb = time.time()
                 face = s.path(f"{tl}_face.png")
                 if not face.exists():
                     s.stage = f"aging_{tl}"
@@ -476,18 +495,25 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     if not take.exists():
                         s.stage = f"take_{tl}"
                         gpu.submit(models.tts, text, s.voice, "healthy", take).result(); step(f"take_{tl}")
+                print(f"[cache] {s.id[:6]} bucket {tl}/{b} build {time.time() - tb:.1f} s", flush=True)
             print(f"[cache] {s.id[:6]} built {len(need)} items in {time.time() - t0:.1f} s", flush=True)
-            # This call's fillers: never cached as clips (their voice follows the exact age, PC-3).
+            # Fillers use the exact age (PC-3); a clip sent from the phone's cache for this exact age is used as is.
             for tl in TIMELINES:
                 idle = s.path(f"{tl}_idle.mp4")
                 s.clips[tl] = {"idle": idle.name}
                 s.cursor[tl] = 0.0
                 for name, text, seconds in FILLERS:
                     s.stage = f"fillers_{tl}"
-                    if text is None:
-                        clip = gpu.submit(models.silent_segment, idle, 0.0, seconds, s.path(f"{tl}_{name}.mp4")).result()
+                    out = s.path(f"{tl}_{name}.mp4")
+                    tf = time.time()
+                    reused = out.exists()          # PC-9.1: a clip the phone sent from its cache is used as is
+                    if reused:
+                        clip = out
+                    elif text is None:
+                        clip = gpu.submit(models.silent_segment, idle, 0.0, seconds, out).result()
                     else:
                         clip = render_sentence(s, tl, text, name=f"{tl}_{name}", raw_take=take_path(s, tl, name))
+                    print(f"[cache] {s.id[:6]} filler {tl} {name} {'reused' if reused else f'rendered in {time.time() - tf:.1f} s'}", flush=True)
                     s.clips[tl][name] = clip.name
                     step(f"fillers_{tl}")
             s.stage, s.progress, s.done = "ready", 1.0, True
@@ -543,8 +569,19 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     def build_status(sid: str) -> dict:
         st = setup_status(sid)
         s = session_or_404(sid)
-        st["items"] = {k: url(s, p.name) for k, p in cache_items(s).items() if p.exists()} if s.done else {}
+        st["items"] = {k: url(s, p.name) for k, p in {**cache_items(s), **filler_clip_items(s)}.items() if p.exists()} if s.done else {}
         return st
+
+    def filler_clip_items(s: Session) -> dict[str, Path]:
+        """PC-9.1: the rendered filler clips by phone name. A voiced clip is keyed to the exact looks age it was aged with,
+        the silent nod (idle clip only, no voice) to the bucket alone."""
+        out: dict[str, Path] = {}
+        for tl in TIMELINES:
+            b, age = s.buckets.get(tl), s.ages.get(tl)
+            for name, text, _ in FILLERS:
+                key = f"{tl}/{b}/{name}" if text is None else f"{tl}/{b}/{name}@{age:.1f}"
+                out[key] = s.path(f"{tl}_{name}.mp4")
+        return out
 
     @app.post("/session/close", dependencies=[Depends(auth)])
     def session_close(session_id: str = Form(...)) -> dict:

@@ -1,4 +1,4 @@
-"""Spec lab-call-phone-cache: archive safety, voice_conds round trip, the session cache routes."""
+﻿"""Spec lab-call-phone-cache: archive safety, voice_conds round trip, the session cache routes."""
 import pickle
 import zipfile
 
@@ -179,7 +179,7 @@ def test_open_reports_buckets_versions_and_everything_missing(tmp_path):
     with make_lab(tmp_path, CacheModels()) as c:
         o = open_session(c)
         assert o["buckets"] == {"as_is": 72, "fixed": 70}          # 73 -> 72, 71 -> 70
-        assert set(o["versions"]) == {"voice_conds", "face", "idle", "filler_take"}
+        assert set(o["versions"]) == {"voice_conds", "face", "idle", "filler_take", "filler_clip"}
         assert "voice_conds" in o["missing"] and "as_is/72/face" in o["missing"] and "fixed/70/idle" in o["missing"]
         assert "as_is/72/take_filler_remember" in o["missing"]
         assert c.get("/health", headers=AUTH).json()["versions"] == o["versions"]
@@ -273,3 +273,60 @@ def test_close_and_idle_wipe_everything(tmp_path):
     assert store.get(s.id) is not None
     now[0] += 15 * 60 + 1
     assert store.sweep() == 1 and store.get(s.id) is None
+
+
+# ---------------------------------------------------------------- fillers rendered ahead (PC-9.1, task 14)
+
+VOICED = ("filler_remember", "filler_sigh", "filler_ah")
+
+
+def test_build_hands_back_filler_clips_keyed_by_what_they_use(tmp_path):
+    with make_lab(tmp_path, CacheModels()) as c:
+        _, st = full_build(c)
+        items = st["items"]
+        # Voiced clips: the exact looks age (73.0 and 71.0). The silent nod: the bucket only.
+        assert "as_is/72/filler_remember@73.0" in items and "fixed/70/filler_ah@71.0" in items
+        assert "as_is/72/filler_nod" in items and "fixed/70/filler_nod" in items
+        assert not any(k.startswith("as_is/72/filler_nod@") for k in items)
+
+
+def test_cached_filler_clips_are_used_as_is_and_not_rendered(tmp_path):
+    models = CacheModels()
+    with make_lab(tmp_path, models) as c:
+        _, st = full_build(c)
+        got = {k: c.get(u, headers=AUTH).content for k, u in st["items"].items()}
+        o = open_session(c, {"voice_conds": ("voice_conds.safetensors", got["voice_conds"], "application/octet-stream")})
+        sid = o["session_id"]
+        ages = {"as_is": "73.0", "fixed": "71.0"}
+        for tl, b in o["buckets"].items():
+            files = [("face", ("face.png", got[f"{tl}/{b}/face"], "image/png")), ("idle", ("idle.mp4", got[f"{tl}/{b}/idle"], "video/mp4"))]
+            files += [("takes", (f"take_{n}.wav", got[f"{tl}/{b}/take_{n}"], "audio/wav")) for n in VOICED]
+            files += [("clips", (f"filler_clip_{n}.mp4", MP4 + got[f"{tl}/{b}/{n}@{ages[tl]}"], "video/mp4")) for n in VOICED]
+            files += [("clips", ("filler_clip_filler_nod.mp4", MP4 + got[f"{tl}/{b}/filler_nod"], "video/mp4"))]
+            r = c.post("/session/bucket", data={"session_id": sid, "timeline": tl, "bucket": str(b), "filler_age": ages[tl]}, files=files, headers=AUTH)
+            assert r.status_code == 200, r.text
+        before = len(models.calls)
+        assert c.post("/build", data={"session_id": sid}, headers=AUTH).status_code == 200
+        st2 = wait_build(c, sid)
+        assert st2["done"] and st2["error"] is None, st2
+        new = models.calls[before:]
+        assert not any(x.startswith("age_voice") or x.startswith("tts:") or x.startswith("silent") for x in new)   # nothing rendered
+        root = tmp_path / "sessions" / sid
+        assert (root / "as_is_filler_remember.mp4").read_bytes() == MP4 + got["as_is/72/filler_remember@73.0"]       # byte-identical
+        assert (root / "fixed_filler_nod.mp4").read_bytes() == MP4 + got["fixed/70/filler_nod"]
+
+
+def test_a_voiced_clip_for_another_age_is_refused_but_the_nod_needs_no_age(tmp_path):
+    with make_lab(tmp_path, CacheModels()) as c:
+        _, st = full_build(c)
+        clip = MP4 + c.get(st["items"]["as_is/72/filler_remember@73.0"], headers=AUTH).content
+        nod = MP4 + c.get(st["items"]["as_is/72/filler_nod"], headers=AUTH).content
+        sid = open_session(c)["session_id"]
+        base = {"session_id": sid, "timeline": "as_is", "bucket": "72"}
+        old = [("clips", ("filler_clip_filler_remember.mp4", clip, "video/mp4"))]
+        assert c.post("/session/bucket", data={**base, "filler_age": "72.4"}, files=old, headers=AUTH).status_code == 409
+        assert c.post("/session/bucket", data=base, files=old, headers=AUTH).status_code == 409            # no age at all
+        ok = [("clips", ("filler_clip_filler_nod.mp4", nod, "video/mp4"))]
+        assert c.post("/session/bucket", data=base, files=ok, headers=AUTH).status_code == 200
+        bad = [("clips", ("filler_clip_filler_unknown.mp4", nod, "video/mp4"))]
+        assert c.post("/session/bucket", data=base, files=bad, headers=AUTH).status_code == 400

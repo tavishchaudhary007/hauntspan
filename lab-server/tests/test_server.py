@@ -120,7 +120,7 @@ def test_health_with_the_token(lab):
     c, _, _ = lab
     h = c.get("/health", headers=AUTH).json()
     assert h["ready"] is True and h["gpu"] == "Fake T4"
-    assert set(h["versions"]) == {"voice_conds", "face", "idle", "filler_take"}     # spec lab-call-phone-cache
+    assert set(h["versions"]) == {"voice_conds", "face", "idle", "filler_take", "filler_clip"}     # spec lab-call-phone-cache
 
 
 # ---------------------------------------------------------------- setup
