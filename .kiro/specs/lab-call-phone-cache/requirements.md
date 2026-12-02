@@ -1,4 +1,4 @@
-# Lab call phone cache (faster calls)
+﻿# Lab call phone cache (faster calls)
 
 Builds on future-self-reuse-recording (the take is recorded once and reused). Final decision of 2 Dec, replacing the
 earlier drafts (the gesture library and the `realCall.wordTimedMotion` flag are dropped).
@@ -79,3 +79,44 @@ Folder `future_lab_cache/<recording_sha256>/` in app-private storage excluded fr
 ## PC-8 Not changed
 
 Other screens and the call UI. Question chips stay per session (a later task).
+
+## PC-9 Update 3 Dec: fillers rendered before the call (replaces the PC-2/PC-3 filler lines)
+
+Lossless: the call renders the same clips it renders today. The earlier "no re-upload after a build" idea is dropped:
+a background session cannot stay open until the call (the 15 min idle wipe stays), so the upload stays as it is.
+
+### PC-9.1 Fillers rendered in the background
+- After the daily sync, `LabCacheWorker` (unmetered, charging not required) also ages and renders each future's
+  fillers through the full pipeline exactly as the call does: raw take -> parselmouth at the exact looksAge ->
+  word-timed motion -> MuseTalk -> composite.
+- Gate (task 13): the job pre-renders only when it computes today's looksAge with the very same code the Future Self
+  screen uses (`FutureAges.looks`, shared, not copied) from the same inputs (the stored snapshots, the latest
+  chronological age, today's date). If it cannot (no data, still calibrating, no recording), it skips the filler
+  pre-render, and the call renders the fillers during the Reckoning loading as now. No GPU build on a guessed age, and
+  no use of the last call's ages for fillers.
+- Keyed to the inputs each clip uses:
+  - Voiced fillers (`filler_remember`, `filler_sigh`, `filler_ah`) use the exact looksAge (aged voice), the bucket
+    face and the raw take: `fillers/<future>_<exact looksAge>_<name>.mp4`.
+  - The silent nod (`filler_nod`) is `silent_segment(idle clip, 0.0, 2.0 s)`: it uses only the bucket's idle clip,
+    with no voice and no age. Keyed to future plus bucket: `fillers/<future>_b<bucket>_nod.mp4`.
+  - `<exact looksAge>` is the looksAge to one decimal, the value the aged voice uses.
+- A clip is reused only when its key matches and the model versions in `manifest.json` match what the call needs
+  (voiced clip: voice_conds, face, idle, filler_take, filler_clip; nod: face, idle, filler_clip). Otherwise the call
+  renders it whole, as now. A voiced filler made for another age is never reused.
+- Only the current day's voiced set is kept per future; older voiced sets are deleted when a new one is stored. The nod
+  stays with its bucket (removed with the bucket). All clips count in the 400 MB cap.
+- The raw un-aged takes stay cached (`filler_<name>.wav`) as the source for any re-render.
+- A call that starts before the clips are ready renders them during the Reckoning loading, as now.
+- A cached clip is sent with the bucket set (`/session/bucket`, as `filler_clip_<name>.mp4`) and the lab skips rendering
+  that filler.
+
+### PC-9.2 Timings
+- `[cache]` lines on the phone and in the lab log, per bucket: size, download time, upload time and the lab build
+  time for the same bucket (upload time is logged against build time); per filler line: render time; call setup time
+  with and without cached fillers.
+- BUILD_LOG records them (measured on the first GPU run; until then "not measured").
+
+### PC-9.3 Not changed
+Word-timed motion per answer line, the aged voice on every sentence at the exact looksAge, the existing fallbacks, the
+upload of cached items at the start of a call, the 15 min idle wipe, the call UI, other screens, Ghost Doctor and the
+safety rules. "Delete my data" and "Record again" also remove the fillers (whole folder / old hash folder).

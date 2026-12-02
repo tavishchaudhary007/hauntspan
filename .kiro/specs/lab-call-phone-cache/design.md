@@ -1,4 +1,4 @@
-# Lab call phone cache: design
+﻿# Lab call phone cache: design
 
 ## Lab (`lab-server/`)
 
@@ -49,3 +49,34 @@
 - Lab: archive safety; `allow_pickle=False` refuses a pickled array; safetensors round trip; /session/open and
   /session/bucket report missing items; /build builds only those; exact looksAge in the aged voice; 15 min idle wipe and
   close; uploaded items round trip byte-identical.
+
+## Update 3 Dec design: PC-9
+
+Shared code (gate)
+- `FutureSelfViewModel.prepare()` computes the futures with: `snapshots = repository.observeAll()`, `chron` = the latest
+  snapshot's `chronologicalAge`, `ToolContext(snapshots, chron, LocalDate.now(), lastNight)`, `ToolRegistry(ctx)`,
+  `FutureAges.looks(reg, chron, result)`. `lastNight` is used only by the GET_LAST_NIGHT tool, not by `looks`.
+- New `FutureAges.today(snapshots, today, lastNight = { null })` holds exactly those steps and returns
+  `TodayLooks(chronological, looks)` or null while calibrating. `prepare()` calls it too, so there is one copy. The
+  worker calls it with the same snapshots and `LocalDate.now()`.
+- `LabCacheWorker` pre-renders fillers only when `today` returns the ages; it passes them as the call's `LabUpload`
+  ages (same `coerceIn(10, 110)` and `max(age, chronological)` as the call). Otherwise it skips the fillers.
+
+Lab
+- `server.py`: `render_fillers(session, timelines)` shared by `/build` and the call; `/session/bucket` accepts
+  `filler_clip_<name>.mp4` and marks those fillers done; `/build` returns each rendered clip and logs
+  `[cache] filler <tl> <name> <seconds> s` and the per-bucket build time. `/health` versions gain `filler_clip`
+  (the age-and-render code version). The nod's key uses no age.
+- No change to `/speak`, `/session/open` or the idle wipe.
+
+App
+- `LabCache`: `fillerKey(tl, age, name)` for voiced clips, `nodKey(tl, bucket)`; `fillerPlan`; store;
+  `evictOldFillers`; sizes count in the cap; `wipeAll` removes the folder.
+- `LabCacheSync.open` uploads cached clips with the bucket set; `storeBuilt` also stores the clips; logs the per-bucket
+  download time next to the upload and lab build times.
+- `LabCacheWorker`: session handling unchanged (it still closes its session).
+
+Tests
+- Fillers reused only when exact looksAge and versions match; a looksAge change re-renders; the nod is reused across
+  ages in the same bucket; Delete my data removes the fillers; the older day's set is deleted; clips count in the cap;
+  the worker skips the pre-render when today's ages are not available; `FutureAges.today` gives what `prepare()` uses.
