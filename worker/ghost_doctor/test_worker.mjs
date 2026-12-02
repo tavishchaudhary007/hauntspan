@@ -242,6 +242,22 @@ const tests = {
     assert.equal(r5.status, 503);
     assert.equal(geminiCalls.length, 0);
   },
+  async "lab: phone-cache routes pass, others stay closed"() {
+    geminiCalls = [];
+    geminiReply = (url) => new Response(JSON.stringify({ url: String(url) }), { status: 200, headers: { "content-type": "application/json" } });
+    const h = { "x-app-token": env.APP_TOKEN };
+    const sid = "s".repeat(24);
+    for (const [m, p] of [["POST", "/session/open"], ["POST", "/session/bucket"], ["POST", "/session/close"], ["POST", "/build"],
+                          ["GET", "/build/" + sid], ["GET", "/clips/" + sid + "/voice_conds.safetensors"]]) {
+      const r = await worker.fetch(new Request("https://ghost.example/lab" + p, { method: m, headers: h, body: m === "POST" ? "x" : undefined }), LAB_ENV);
+      assert.equal(r.status, 200, m + " " + p);
+      assert.ok((await r.json()).url.endsWith(p), p);
+    }
+    for (const [m, p] of [["GET", "/session/open"], ["POST", "/build/" + sid], ["GET", "/build/short"], ["POST", "/session/other"]]) {
+      const r = await worker.fetch(new Request("https://ghost.example/lab" + p, { method: m, headers: h, body: m === "POST" ? "x" : undefined }), LAB_ENV);
+      assert.equal(r.status, 404, m + " " + p);
+    }
+  },
   async "lab: v2 /status forwards only a valid session id, DELETE /data passes"() {
     geminiCalls = [];
     geminiReply = (url) => new Response(JSON.stringify({ url: String(url) }), { status: 200, headers: { "content-type": "application/json" } });

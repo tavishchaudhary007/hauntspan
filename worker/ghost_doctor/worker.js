@@ -521,11 +521,18 @@ const LAB_ROUTES = [
   ["POST", /^\/speak$/],
   ["POST", /^\/prerender$/],
   ["GET", /^\/prerender\/[a-f0-9]{32}$/],
-  ["GET", /^\/clips\/[A-Za-z0-9_-]{16,64}\/[a-z0-9_]{1,40}\.(mp4|wav|png)$/],
+  ["GET", /^\/clips\/[A-Za-z0-9_-]{16,64}\/[a-z0-9_]{1,40}\.(mp4|wav|png|safetensors)$/],
   ["DELETE", /^\/session\/[A-Za-z0-9_-]{16,64}$/],
   // Future Self v2: loading progress and "Delete my future self".
   ["GET", /^\/status$/],
   ["DELETE", /^\/data$/],
+  // Lab call phone cache (spec lab-call-phone-cache): open a session from the phone's cache, one bucket set per
+  // request, build only what is missing, close (deletes everything of the session).
+  ["POST", /^\/session\/open$/],
+  ["POST", /^\/session\/bucket$/],
+  ["POST", /^\/session\/close$/],
+  ["POST", /^\/build$/],
+  ["GET", /^\/build\/[A-Za-z0-9_-]{16,64}$/],
 ];
 // Only /status takes a query, and only one well-formed session id.
 const LAB_STATUS_QUERY = /^\?session_id=[A-Za-z0-9_-]{16,64}$/;
