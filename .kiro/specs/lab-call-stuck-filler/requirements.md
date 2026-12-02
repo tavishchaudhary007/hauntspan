@@ -73,3 +73,9 @@ Causes found:
 
 - Timeout leads to the fallback; 404 leads to re-setup and one retry; an empty script leads to an error state; the
   filler never plays more than twice. Plus: deadlines, the echo guard, token masking, and the Colab stage error line.
+
+
+## Change 3 Dec (spec lab-call-no-answer NA-3): LS-5 amended
+
+An empty Gemini turn (0 characters) no longer cancels or drops a pending lab answer. It is logged and ignored while an answer
+is pending (a lab request running or clips queued). With nothing pending it is still the error state ("didn't catch that").
