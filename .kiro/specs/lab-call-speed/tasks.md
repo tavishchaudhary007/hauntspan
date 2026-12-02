@@ -11,7 +11,7 @@ settings to run. The code and PC tests are mine.
 - [x] 3. LivePortrait source-feature reuse (`source_cache`), plus the per-bucket source face crop and bbox cache; pixel check
 - [x] 4. Detection and parsing speedup (batched parsing and VAE encode, thread pool for detection; the GPU detector is only built if the baseline needs it) (`fast_prep`): batched parsing and VAE encode; if face detection is over 25 % of the line, a CPU
       thread pool first and a batched GPU detector only if that is not enough; box difference on one line
-- [ ] 5. Bigger batches: probed at warm-up, logged with the GPU name
+- [x] 5. Bigger batches: probed at warm-up, logged with the GPU name
 - [ ] 6. Chatterbox fp16 (`fp16`, Chatterbox only; off = today's output): named fp32 exceptions, fp32/fp16 clips side by side
 - [ ] 7. Shorter replies: the Future Self call prompt only
 - [ ] 8. Greeting cache: one greeting per future per day, rendered after the sync gate, Gemini told it already greeted; live greeting on a miss
