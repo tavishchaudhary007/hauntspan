@@ -1,0 +1,25 @@
+# Faster lab call replies: tasks
+
+Order set by the user (highest gain first); stop wherever the user says. One task at a time, each logged in docs/BUILD_LOG.md with the
+before and after table. A GPU task is verified by the user in Colab: after each task the BUILD_LOG gives the flag and the cell 7d
+settings to run. The code and PC tests are mine.
+
+- [x] 1. Baseline: `timing.py` (stage timer, context pool), `flags.py` and the lab's local `/flags` route, substage timers in voice,
+      aged voice, LivePortrait, MuseTalk and composite, one `timing` line per request, `benchmark.py` and notebook cell 7d + pytest.
+      GPU: run cell 7d once, nothing else changed, send the table. The detection share decides task 4.
+- [ ] 2. Warm-up line: one dummy line per process after the first session is ready; log its seconds. Flag: none (always on)
+- [ ] 3. LivePortrait source-feature reuse (`source_cache`), plus the per-bucket source face crop and bbox cache; pixel check
+- [ ] 4. Detection and parsing speedup (`fast_prep`): batched parsing and VAE encode; if face detection is over 25 % of the line, a CPU
+      thread pool first and a batched GPU detector only if that is not enough; box difference on one line
+- [ ] 5. Bigger batches: probed at warm-up, logged with the GPU name
+- [ ] 6. Chatterbox fp16 (`fp16`, Chatterbox only; off = today's output): named fp32 exceptions, fp32/fp16 clips side by side
+- [ ] 7. Shorter replies: the Future Self call prompt only
+- [ ] 8. Greeting cache: one greeting per future per day, rendered after the sync gate, Gemini told it already greeted; live greeting on a miss
+- [ ] 9. NVENC (`nvenc`): probe once at startup with a log line, libx264 fallback
+- [ ] 10. Overlap (`overlap`): only for the steps that really overlap; dropped if the measured gain is under 10 %
+- [ ] 11. Chip answers (Worker `/script`, at most 3 chips per future, rate limited per device, only when the lab is reachable, else
+      skipped silently and the on-device lines used) and silent thinking clips (after the existing fillers, filler limit unchanged)
+- [ ] 12. Lab zip, APK, targeted tests, secret scan, final per-stage table in BUILD_LOG, commits in logical groups
+
+Dropped: MuseTalk per-bucket latent reuse (frames differ per line; replaced by batching in task 4), TensorRT (SP-9), Modal (its own
+spec, lab_modal; this code stays GPU-agnostic).
