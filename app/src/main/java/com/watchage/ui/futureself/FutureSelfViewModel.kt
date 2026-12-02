@@ -240,16 +240,12 @@ class FutureSelfViewModel @Inject constructor(
     /** Ages from the engine, then the still analysed and both futures built. */
     private suspend fun prepare() {
         val snapshots = repository.observeAll().first()
-        val chron = snapshots.maxByOrNull { it.date }?.chronologicalAge
-        val ctx = chron?.let { ToolContext(snapshots, it, LocalDate.now(), lastNight = { lastNight() }) }
-        val r = ctx?.result as? AgeResult.Computed
-        if (ctx == null || r == null) { set { it.copy(phase = Phase.CALIBRATING) }; return }
-        chronological = ctx.chronologicalAge
-        val reg = ToolRegistry(ctx)
-        val looks = withContext(Dispatchers.Default) { FutureAges.looks(reg, ctx.chronologicalAge, r) } ?: run {
-            set { it.copy(phase = Phase.CALIBRATING) }; return
-        }
-        registry = reg; result = r
+        // The same call the background lab build uses (spec lab-call-phone-cache PC-9.1).
+        val today = withContext(Dispatchers.Default) { FutureAges.today(snapshots, LocalDate.now()) { lastNight() } }
+        if (today == null) { set { it.copy(phase = Phase.CALIBRATING) }; return }
+        chronological = today.chronological
+        val looks = today.looks
+        registry = today.registry; result = today.result
         val key = photoKey()
         val cached = key != null && context.dataStore.data.first()[PREPARED_FOR] == key
         set { it.copy(looks = looks, timeline = Timeline.AS_IS, previous = Timeline.AS_IS, reckoning = !cached, cached = cached) }

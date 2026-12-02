@@ -1,4 +1,4 @@
-package com.watchage.futureself.lab
+﻿package com.watchage.futureself.lab
 
 import com.google.gson.Gson
 import java.io.File
@@ -66,16 +66,66 @@ class LabCache(private val root: File, val recording: String, private val clock:
         return CachePlan(all.filter { it !in missing }, missing)
     }
 
+    private fun isOk(m: CacheManifest, key: String, versions: Map<String, String>): Boolean {
+        val it = m.items[key] ?: return false
+        val f = file(key)
+        return it.version == versions[kindOf(key)] && f.isFile && f.length() == it.bytes && sha256(f) == it.sha256
+    }
+
+    /**
+     * PC-9.1: the rendered filler clips this call can send as they are, and those the lab renders. A voiced clip counts
+     * only for the exact looks age of today's call; the silent nod only for its bucket. A clip is never used when the face,
+     * idle clip (or voice_conds and raw take, for a voiced one) it was built from is itself being rebuilt (see [base]).
+     */
+    fun fillerPlan(buckets: Map<String, Int>, ages: Map<String, Double>, versions: Map<String, String>, base: CachePlan): CachePlan {
+        val m = manifest()
+        val present = ArrayList<String>(); val missing = ArrayList<String>()
+        for ((tl, b) in buckets) {
+            val baseOk = key(tl, b, "face") !in base.missing && key(tl, b, "idle") !in base.missing
+            val nod = nodKey(tl, b)
+            (if (baseOk && isOk(m, nod, versions)) present else missing) += nod
+            for (n in TAKE_FILLERS) {
+                val k = fillerKey(tl, b, n, ages.getValue(tl))
+                val srcOk = baseOk && VOICE_CONDS !in base.missing && key(tl, b, "take_$n") !in base.missing
+                (if (srcOk && isOk(m, k, versions)) present else missing) += k
+            }
+        }
+        return CachePlan(present, missing)
+    }
+
+    /** PC-9.1: only today's voiced clips are kept per future; clips made for another exact age are deleted. */
+    fun evictOldFillers(ages: Map<String, Double>): List<String> {
+        val m = manifest()
+        val stale = m.items.keys.filter { k ->
+            val tl = k.substringBefore('/')
+            "@" in k && ages[tl] != null && k.substringAfter('@') != age1(ages.getValue(tl))
+        }
+        if (stale.isEmpty()) return emptyList()
+        stale.forEach { File(dir, m.items.getValue(it).file).delete() }
+        save(m.copy(items = m.items - stale.toSet()))
+        return stale
+    }
+
     /** Stores [bytes] as built by the lab with [version], atomically; later loads give the same bytes. */
     fun store(key: String, bytes: ByteArray, version: String): File {
         val f = file(key)
         dir.mkdirs()
-        val tmp = File(dir, f.name + ".tmp")
+        f.parentFile?.mkdirs()
+        val tmp = File(f.parentFile ?: dir, f.name + ".tmp")
         tmp.writeBytes(bytes)
         if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
         val now = clock()
-        val m = manifest()
-        save(m.copy(items = m.items + (key to CacheItem(key, f.name, version, bytes.size.toLong(), sha256(bytes), now, now))))
+        val m0 = manifest()
+        // Never mixed (PC-9.1): a clip was rendered from the face, idle clip, raw take and voice_conds of one build, so a new
+        // build of any of them removes the clips made from the old one (voice_conds: every clip; the others: that bucket's).
+        val dependent = if (kindOf(key) == "filler_clip") emptyList() else m0.items.keys.filter { k ->
+            kindOf(k) == "filler_clip" && (key == VOICE_CONDS || k.substringBeforeLast('/') == key.substringBeforeLast('/')) &&
+                // the silent nod is made from the bucket's idle clip alone, so a new voice or take leaves it as it is
+                !(k.endsWith("/filler_nod") && (key == VOICE_CONDS || kindOf(key) == "filler_take"))
+        }
+        dependent.forEach { File(dir, m0.items.getValue(it).file).delete() }
+        val m = m0.copy(items = m0.items - dependent.toSet())
+        save(m.copy(items = m.items + (key to CacheItem(key, fileName(key), version, bytes.size.toLong(), sha256(bytes), now, now))))
         return f
     }
 
@@ -123,12 +173,21 @@ class LabCache(private val root: File, val recording: String, private val clock:
         val TIMELINES = listOf("as_is", "fixed")
         /** The fillers that have a voice (the silent nod needs no take). */
         val TAKE_FILLERS = listOf("filler_remember", "filler_sigh", "filler_ah")
-        private val KEY = Regex("^(as_is|fixed)/(\\d{2,3})/(face|idle|take_filler_[a-z]{1,16})$")
+        private val KEY = Regex("^(as_is|fixed)/(\\d{2,3})/(face|idle|take_filler_[a-z]{1,16}|filler_(?:remember|sigh|ah)@\\d{2,3}\\.\\d|filler_nod)$")
 
         /** PC-4: the looks age rounded down to an even number (81 -> 80, 82 -> 82). */
         fun bucket(looksAge: Double): Int = (Math.floor(looksAge / 2.0) * 2.0).toInt()
 
         fun key(timeline: String, bucket: Int, part: String) = "$timeline/$bucket/$part"
+
+        /** The exact looks age to one decimal: the value the aged voice uses and the lab names a clip with. */
+        fun age1(age: Double): String = String.format(java.util.Locale.US, "%.1f", age)
+
+        /** A voiced filler clip, keyed to the exact looks age (never the bucket). */
+        fun fillerKey(timeline: String, bucket: Int, name: String, age: Double) = key(timeline, bucket, "$name@${age1(age)}")
+
+        /** The silent nod uses only the bucket's idle clip: future plus bucket. */
+        fun nodKey(timeline: String, bucket: Int) = key(timeline, bucket, "filler_nod")
 
         fun itemsFor(timeline: String, bucket: Int): List<String> =
             listOf(key(timeline, bucket, "face"), key(timeline, bucket, "idle")) + TAKE_FILLERS.map { key(timeline, bucket, "take_$it") }
@@ -137,6 +196,7 @@ class LabCache(private val root: File, val recording: String, private val clock:
             key == VOICE_CONDS -> "voice_conds"
             key.endsWith("/face") -> "face"
             key.endsWith("/idle") -> "idle"
+            "/filler_" in key -> "filler_clip"
             else -> "filler_take"
         }
 
@@ -145,6 +205,11 @@ class LabCache(private val root: File, val recording: String, private val clock:
             if (key == VOICE_CONDS) return "voice_conds.safetensors"
             val m = KEY.matchEntire(key) ?: throw IllegalArgumentException("bad cache key")
             val (tl, b, part) = m.destructured
+            // PC-9.1: rendered filler clips live in fillers/. A voiced clip is named by the exact looks age, the nod by the bucket.
+            if (part.startsWith("filler_")) {
+                return if (part == "filler_nod") "fillers/${tl}_b${b}_filler_nod.mp4"
+                else "fillers/${tl}_${part.substringAfter('@')}_${part.substringBefore('@')}.mp4"
+            }
             val ext = when (part) { "face" -> "png"; "idle" -> "mp4"; else -> "wav" }
             return "${tl}_${b}_$part.$ext"
         }

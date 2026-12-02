@@ -1,4 +1,4 @@
-package com.watchage.futureself.lab
+﻿package com.watchage.futureself.lab
 
 import android.content.Context
 import androidx.work.Constraints
@@ -8,15 +8,28 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.hilt.work.HiltWorker
+import com.watchage.data.HealthRepository
+import com.watchage.futureself.FutureAges
+import com.watchage.futureself.Timeline
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import java.time.LocalDate
 import okhttp3.OkHttpClient
 
 /**
  * Spec lab-call-phone-cache PC-8: after the daily data sync, if the lab is awake and this phone's buckets are missing,
  * build them in the background (unmetered network, charging not required) and store them, then close the session.
- * The ages are the last call's exact ages (the phone computes looks ages only on the Future Self screens).
+ * The ages are today's, from [FutureAges.today], the same function the Future Self screen uses (PC-9.1 gate).
  */
-class LabCacheWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+@HiltWorker
+class LabCacheWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted params: WorkerParameters,
+    private val repository: HealthRepository,
+) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
         val lab = LabClient(OkHttpClient())
@@ -24,15 +37,23 @@ class LabCacheWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val saved = SavedRecording(LabStore.work(applicationContext))
         if (!saved.valid()) return Result.success()
         val sync = LabCacheSync(applicationContext, lab)
-        val last = sync.lastAges() ?: return Result.success()
-        val chron = (last["chronological"] as? Number)?.toDouble() ?: return Result.success()
-        val ages = LabConstants.TIMELINES.associateWith { (last[it] as? Number)?.toDouble() ?: return Result.success() }
+        // PC-9.1 gate: today's looks ages come from the very same function the Future Self screen uses, from the same
+        // inputs. Without them the job does nothing: no lab build on a guessed age.
+        val today = runCatching { FutureAges.today(repository.observeAll().first(), LocalDate.now()) }.getOrNull()
+        if (today == null) { LabLog.i("cache", "background build skipped: today's looks ages are not available"); return Result.success() }
+        val chron = today.chronological.coerceIn(10.0, 110.0)
+        val ages = LabConstants.TIMELINES.associateWith { id -> today.looks.getValue(Timeline.entries.first { it.id == id }).looksAge.coerceIn(10.0, 110.0) }
+        val declining = today.looks.values.firstOrNull { it.declining }?.timeline?.id ?: Timeline.AS_IS.id
         val versions = lab.versions() ?: return Result.success()          // the lab is asleep: nothing to do
         val hash = sync.recordingHash() ?: return Result.success()
         val buckets = ages.mapValues { (_, a) -> LabCache.bucket(maxOf(a, chron)) }
-        if (!LabCache(sync.root, hash).plan(buckets, versions).needsBuild) return Result.success()
-        LabLog.i("cache", "background build for buckets $buckets")
-        val up = LabUpload(saved.photo, saved.video, saved.consent, ages, chron, last["declining"] as? String ?: "as_is")
+        val cache = LabCache(sync.root, hash)
+        val plan = cache.plan(buckets, versions)
+        // PC-9.1: today's fillers too (same ages the call would use: never below the real age).
+        val fillers = cache.fillerPlan(buckets, ages.mapValues { (_, a) -> maxOf(a, chron) }, versions, plan)
+        if (!plan.needsBuild && !fillers.needsBuild) return Result.success()
+        LabLog.i("cache", "background build for buckets $buckets, ${plan.missing.size} items and ${fillers.missing.size} filler clips to build")
+        val up = LabUpload(saved.photo, saved.video, saved.consent, ages, chron, declining)
         val sid = runCatching { sync.open(up) }.getOrElse { e ->
             if (e is UnderAgeException) saved.delete()
             LabLog.i("cache", "background build not started: ${e.javaClass.simpleName}")

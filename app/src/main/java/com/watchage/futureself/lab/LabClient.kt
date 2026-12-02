@@ -134,12 +134,16 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
     }
 
     /** PC-6: one bucket set per request (retried alone by the caller); returns what the lab still misses. */
-    fun uploadBucket(session: String, timeline: String, bucket: Int, face: ByteArray?, idle: ByteArray?, takes: Map<String, ByteArray>): List<String> {
+    fun uploadBucket(session: String, timeline: String, bucket: Int, face: ByteArray?, idle: ByteArray?, takes: Map<String, ByteArray>,
+                     clips: Map<String, ByteArray> = emptyMap(), fillerAge: Double? = null): List<String> {
         val b = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("session_id", session).addFormDataPart("timeline", timeline).addFormDataPart("bucket", bucket.toString())
         face?.let { b.addFormDataPart("face", "face.png", bytesBody(it, "image/png")) }
         idle?.let { b.addFormDataPart("idle", "idle.mp4", bytesBody(it, "video/mp4")) }
         takes.forEach { (name, bytes) -> b.addFormDataPart("takes", "take_$name.wav", bytesBody(bytes, "audio/wav")) }
+        // PC-9.1: rendered filler clips; a voiced one is for exactly [fillerAge] and the lab refuses it for another age.
+        clips.forEach { (name, bytes) -> b.addFormDataPart("clips", "filler_clip_$name.mp4", bytesBody(bytes, "video/mp4")) }
+        fillerAge?.let { b.addFormDataPart("filler_age", LabCache.age1(it)) }
         http.newCall(req("/session/bucket").post(b.build()).build()).execute().use { r ->
             if (!r.isSuccessful) throw SpeakHttpException(r.code, r.body?.string().orEmpty())
             return missing(JsonParser.parseString(r.body!!.string()).asJsonObject)

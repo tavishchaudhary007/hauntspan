@@ -1,4 +1,4 @@
-package com.watchage.futureself
+﻿package com.watchage.futureself
 
 import com.watchage.engine.AgeResult
 import com.watchage.network.tools.ToolHabit
@@ -108,6 +108,27 @@ object AgingMath {
 /** The two futures from the engine, through the ghost-doctor-tools [ToolRegistry]. */
 object FutureAges {
     private const val SLIP_MAX_STEPS = 60
+
+    /** Today's futures and what they were computed from. */
+    class Today(val chronological: Double, val registry: ToolRegistry, val result: AgeResult.Computed, val looks: Map<Timeline, TimelineLook>)
+
+    /**
+     * The one place that turns the stored snapshots into today's futures: the Future Self screen and the background lab
+     * build (spec lab-call-phone-cache PC-9.1) both call it, so they get the same looks ages from the same inputs.
+     * Null with no data or while the engine is still calibrating.
+     */
+    fun today(
+        snapshots: List<com.watchage.data.db.HealthSnapshot>,
+        today: java.time.LocalDate,
+        lastNight: suspend () -> com.watchage.core.night.NightResult? = { null },
+    ): Today? {
+        val chron = snapshots.maxByOrNull { it.date }?.chronologicalAge ?: return null
+        val ctx = com.watchage.network.tools.ToolContext(snapshots, chron, today, lastNight)
+        val r = ctx.result as? AgeResult.Computed ?: return null
+        val reg = ToolRegistry(ctx)
+        val l = looks(reg, ctx.chronologicalAge, r) ?: return null
+        return Today(ctx.chronologicalAge, reg, r, l)
+    }
 
     /** Null while the engine is still calibrating. */
     fun looks(registry: ToolRegistry, chronological: Double, result: AgeResult): Map<Timeline, TimelineLook>? {

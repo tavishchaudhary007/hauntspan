@@ -14,7 +14,7 @@ import java.nio.file.Files
 class LabCacheTest {
     private lateinit var root: File
     private var now = 1_000L
-    private val v = mapOf("voice_conds" to "cb/cache-1", "face" to "SAM/cache-1", "idle" to "LP/cache-1", "filler_take" to "cb/raw/cache-1")
+    private val v = mapOf("voice_conds" to "cb/cache-1", "face" to "SAM/cache-1", "idle" to "LP/cache-1", "filler_take" to "cb/raw/cache-1", "filler_clip" to "clip/cache-1")
     private fun cache(rec: String = "rec1") = LabCache(root, rec) { now }
 
     @Before fun setUp() { root = Files.createTempDirectory("labcache").toFile() }
@@ -110,6 +110,79 @@ class LabCacheTest {
         assertFalse(a.dir.exists()); assertTrue(b.dir.exists())
         LabCache.wipeAll(root)
         assertFalse(root.exists())
+    }
+
+    // ---- PC-9.1: rendered filler clips ----
+
+    private val buckets = mapOf("as_is" to 72, "fixed" to 70)
+    private val ages = mapOf("as_is" to 73.0, "fixed" to 71.2)
+
+    private fun fillWithClips(c: LabCache, a: Map<String, Double> = ages, clipVersion: String = v.getValue("filler_clip")) {
+        c.store(LabCache.VOICE_CONDS, bytes("vc"), v.getValue("voice_conds"))
+        fill(c, "as_is", 72); fill(c, "fixed", 70)
+        for ((tl, b) in buckets) {
+            c.store(LabCache.nodKey(tl, b), bytes("nod$tl"), clipVersion)
+            for (n in LabCache.TAKE_FILLERS) c.store(LabCache.fillerKey(tl, b, n, a.getValue(tl)), bytes("$tl$n"), clipVersion)
+        }
+    }
+
+    private fun fplan(c: LabCache, a: Map<String, Double> = ages, versions: Map<String, String> = v): CachePlan =
+        c.fillerPlan(buckets, a, versions, c.plan(buckets, versions))
+
+    @Test fun clips_are_reused_only_when_the_exact_age_and_versions_match() {
+        val c = cache(); fillWithClips(c)
+        val p = fplan(c)
+        assertTrue(p.missing.isEmpty()); assertEquals(2 * 4, p.present.size)
+        // A different exact age (same bucket, 73.0 -> 73.4): the voiced clips are rendered again, the nod is kept.
+        val moved = fplan(c, mapOf("as_is" to 73.4, "fixed" to 71.2))
+        assertEquals(LabCache.TAKE_FILLERS.map { LabCache.fillerKey("as_is", 72, it, 73.4) }.toSet(), moved.missing.toSet())
+        assertTrue(LabCache.nodKey("as_is", 72) in moved.present)
+        // Another model version for the clips: rendered whole.
+        val ver = fplan(c, versions = v + ("filler_clip" to "clip/cache-2"))
+        assertEquals(2 * 4, ver.missing.size)
+    }
+
+    @Test fun a_looks_age_change_triggers_a_re_render_and_the_old_days_clips_are_deleted() {
+        val c = cache(); fillWithClips(c)
+        val old = LabCache.fillerKey("as_is", 72, "filler_ah", 73.0)
+        assertTrue(c.file(old).isFile)
+        val newAges = mapOf("as_is" to 74.1, "fixed" to 71.2)
+        c.store(LabCache.fillerKey("as_is", 72, "filler_ah", 74.1), bytes("new"), v.getValue("filler_clip"))
+        assertEquals(LabCache.TAKE_FILLERS.size, c.evictOldFillers(newAges).filter { it.startsWith("as_is/") }.size)
+        assertFalse(c.file(old).exists())
+        assertTrue(c.file(LabCache.fillerKey("as_is", 72, "filler_ah", 74.1)).isFile)    // today's set stays
+        assertTrue(c.file(LabCache.fillerKey("fixed", 70, "filler_ah", 71.2)).isFile)    // the other future is untouched
+        assertTrue(c.file(LabCache.nodKey("as_is", 72)).isFile)                           // the nod has no age
+    }
+
+    @Test fun the_nod_is_keyed_to_the_bucket_and_voiced_clips_to_the_exact_age() {
+        assertEquals("as_is/72/filler_nod", LabCache.nodKey("as_is", 72))
+        assertEquals("as_is/72/filler_ah@73.0", LabCache.fillerKey("as_is", 72, "filler_ah", 73.0))
+        assertEquals("fillers/as_is_b72_filler_nod.mp4", LabCache.fileName("as_is/72/filler_nod"))
+        assertEquals("fillers/as_is_73.0_filler_ah.mp4", LabCache.fileName("as_is/72/filler_ah@73.0"))
+        assertEquals("filler_clip", LabCache.kindOf("as_is/72/filler_ah@73.0"))
+        assertEquals("filler_take", LabCache.kindOf("as_is/72/take_filler_ah"))
+    }
+
+    @Test fun a_rebuilt_face_removes_the_clips_made_from_the_old_one() {
+        val c = cache(); fillWithClips(c)
+        c.store("as_is/72/face", bytes("new face"), v.getValue("face"))
+        val p = c.manifest().items.keys
+        assertTrue(p.none { it.startsWith("as_is/72/filler_") })          // never mixed
+        assertTrue(p.any { it.startsWith("fixed/70/filler_") })
+        c.store(LabCache.VOICE_CONDS, bytes("new vc"), v.getValue("voice_conds"))
+        assertTrue(c.manifest().items.keys.none { "/filler_" in it && "@" in it })       // voiced clips: all gone
+        assertTrue(c.manifest().items.keys.any { it.endsWith("/filler_nod") })          // the nod uses no voice: kept
+    }
+
+    @Test fun clips_count_in_the_cap_and_go_with_their_bucket_and_with_delete_my_data() {
+        val c = cache(); fillWithClips(c)
+        val size = c.manifest().items.values.sumOf { it.bytes }
+        assertEquals(size, c.manifest().items.values.sumOf { File(c.dir, it.file).length() })
+        c.evict(maxBytes = size - 1)                                          // over the cap: the oldest bucket goes whole
+        assertTrue(c.manifest().items.keys.none { it.startsWith("as_is/72/") } || c.manifest().items.keys.none { it.startsWith("fixed/70/") })
+        LabCache.wipeAll(root)
+        assertFalse(File(c.dir, "fillers").exists())
     }
 
     @Test fun file_names_are_safe() {

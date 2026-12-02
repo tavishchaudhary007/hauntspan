@@ -268,7 +268,7 @@ class LabController(
                 if (st.error != null) { set { it.copy(step = LabStep.FAILED, message = "The brew boiled over at ${st.error}. Try again.") }; return@launch }
                 if (st.done) {
                     cacheSync.storeBuilt(built.items)
-                    LabLog.i("cache", "session ready in ${(SystemClock.elapsedRealtime() - setupStarted) / 1000} s")
+                    LabLog.i("cache", "session ready in ${(SystemClock.elapsedRealtime() - setupStarted) / 1000} s, filler clips ${cacheSync.fillerClipsReused} from the phone, ${cacheSync.fillerClipsRendered} rendered by the lab")
                     st.clips.forEach { (tl, m) -> m.forEach { (name, url) -> runCatching { cache.put("${name}_$tl", lab.download(url)) } } }
                     // RU-1.1: the take stays on the phone (app-private) for the next setup, until "Delete my face and voice".
                     set { it.copy(step = LabStep.DONE, setupDone = true, savedRecording = saved.valid()) }

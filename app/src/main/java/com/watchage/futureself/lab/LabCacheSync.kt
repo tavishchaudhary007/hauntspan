@@ -21,6 +21,11 @@ class LabCacheSync(private val context: Context, private val lab: LabClient) {
 
     /** What the last open asked the lab to build, so the result can be stored when the build is done. */
     private var pending: Triple<LabCache, Map<String, String>, Set<String>>? = null
+    /** PC-9.2: how many filler clips the last open reused from the phone and how many the lab had to render. */
+    var fillerClipsReused = 0; private set
+    var fillerClipsRendered = 0; private set
+    private var pendingAges: Map<String, Double> = emptyMap()
+    private var buildStarted = 0L
 
     /** The saved recording's identity: its consent record plus the exact video and photo bytes. */
     fun recordingHash(): String? {
@@ -40,29 +45,36 @@ class LabCacheSync(private val context: Context, private val lab: LabClient) {
         val ages = up.ages.mapValues { (_, a) -> maxOf(a, up.chronological) }
         val buckets = ages.mapValues { (_, a) -> LabCache.bucket(a) }
         val plan = c.plan(buckets, versions)
-        LabLog.i("cache", "${if (plan.needsBuild) "miss" else "hit"}: ${plan.present.size} items reused, ${plan.missing.size} to build, buckets $buckets")
+        // PC-9.1: filler clips rendered ahead, reusable only for this exact looks age and these versions.
+        val fplan = c.fillerPlan(buckets, ages, versions, plan)
+        fillerClipsReused = fplan.present.size; fillerClipsRendered = fplan.missing.size
+        LabLog.i("cache", "${if (plan.needsBuild) "miss" else "hit"}: ${plan.present.size} items reused, ${plan.missing.size} to build, buckets $buckets; filler clips ${fplan.present.size} reused, ${fplan.missing.size} to render")
         val t0 = SystemClock.elapsedRealtime()
         val voice = if (LabCache.VOICE_CONDS in plan.present) c.load(LabCache.VOICE_CONDS) else null
         val opened = retrying(sleep = { delay(it) }) { lab.openSession(up.consentClip, voice, up.chronological, up.ages, up.declining) }
         LabLog.i("cache", "session open in ${SystemClock.elapsedRealtime() - t0} ms, voice_conds ${if (voice != null) "${voice.size / 1024} KB" else "to build"}")
         for ((tl, b) in buckets) {
             val keys = LabCache.itemsFor(tl, b).filter { it in plan.present }
-            if (keys.isEmpty()) continue
+            val clipKeys = fplan.present.filter { it.startsWith("$tl/$b/") }
+            if (keys.isEmpty() && clipKeys.isEmpty()) continue
             val face = LabCache.key(tl, b, "face").takeIf { it in keys }?.let { c.load(it) }
             val idle = LabCache.key(tl, b, "idle").takeIf { it in keys }?.let { c.load(it) }
             val takes = LabCache.TAKE_FILLERS.mapNotNull { n -> LabCache.key(tl, b, "take_$n").takeIf { it in keys }?.let { k -> c.load(k)?.let { n to it } } }.toMap()
-            val size = (face?.size ?: 0) + (idle?.size ?: 0) + takes.values.sumOf { it.size }
+            val clips = clipKeys.mapNotNull { k -> c.load(k)?.let { k.substringAfterLast('/').substringBefore('@') to it } }.toMap()
+            val size = (face?.size ?: 0) + (idle?.size ?: 0) + takes.values.sumOf { it.size } + clips.values.sumOf { it.size }
             val t1 = SystemClock.elapsedRealtime()
             // PC-6: a failed bucket is retried on its own.
-            retrying(sleep = { delay(it) }) { lab.uploadBucket(opened.sessionId, tl, b, face, idle, takes) }
-            LabLog.i("cache", "bucket $tl/$b uploaded: ${keys.size} items, ${size / 1024} KB in ${SystemClock.elapsedRealtime() - t1} ms")
+            retrying(sleep = { delay(it) }) { lab.uploadBucket(opened.sessionId, tl, b, face, idle, takes, clips, ages.getValue(tl)) }
+            LabLog.i("cache", "bucket $tl/$b uploaded: ${keys.size} items and ${clips.size} filler clips, ${size / 1024} KB in ${SystemClock.elapsedRealtime() - t1} ms")
         }
         val needVoice = LabCache.VOICE_CONDS in plan.missing
         val needFace = plan.missing.any { it.endsWith("/face") }
         // The recording leaves the phone only when voice_conds or a face has to be built.
         lab.build(opened.sessionId, if (needFace) up.photo else null, if (needVoice) up.scriptVideo else null)
-        c.touch(plan.present)
-        pending = Triple(c, versions, plan.missing.toSet())
+        c.touch(plan.present + fplan.present)
+        pending = Triple(c, versions, (plan.missing + fplan.missing).toSet())
+        pendingAges = ages
+        buildStarted = SystemClock.elapsedRealtime()
         remember(up)
         return opened.sessionId
     }
@@ -70,17 +82,29 @@ class LabCacheSync(private val context: Context, private val lab: LabClient) {
     /** The build is done: store each item the phone lacked exactly as the lab built it, then keep the cache in bounds. */
     fun storeBuilt(items: Map<String, String>) {
         val (c, versions, missing) = pending ?: return
+        val buildMs = SystemClock.elapsedRealtime() - buildStarted
         var stored = 0; var bytes = 0L
-        for ((key, url) in items) {
+        val perBucket = HashMap<String, LongArray>()          // bucket -> [bytes, download ms, items]
+        // Never mixed (PC-9.1): the faces, idle clips and takes of this build go first (storing one removes the clips made
+        // from an older build of it), then the clips rendered from them.
+        val ordered = items.entries.sortedBy { LabCache.kindOf(it.key) == "filler_clip" }
+        for ((key, url) in ordered) {
             if (key !in missing) continue
             val version = versions[LabCache.kindOf(key)] ?: continue
             runCatching { LabCache.fileName(key) }.getOrNull() ?: continue          // only known, safe names
+            val t = SystemClock.elapsedRealtime()
             val b = runCatching { lab.download(url) }.getOrNull() ?: continue
             c.store(key, b, version); stored++; bytes += b.size
+            val s = perBucket.getOrPut(key.substringBeforeLast('/')) { LongArray(3) }
+            s[0] += b.size; s[1] += SystemClock.elapsedRealtime() - t; s[2]++
         }
         c.touch(missing)
+        val removed = c.evictOldFillers(pendingAges)         // PC-9.1: only today's voiced clips stay
         val evicted = c.evict()
-        LabLog.i("cache", "stored $stored built items, ${bytes / 1024} KB" + if (evicted.isNotEmpty()) ", removed $evicted" else "")
+        for ((b, s) in perBucket) LabLog.i("cache", "bucket $b downloaded: ${s[2]} items, ${s[0] / 1024} KB in ${s[1]} ms")
+        LabLog.i("cache", "stored $stored built items, ${bytes / 1024} KB, lab build ${buildMs} ms" +
+            (if (removed.isNotEmpty()) ", removed ${removed.size} filler clips of another age" else "") +
+            (if (evicted.isNotEmpty()) ", removed $evicted" else ""))
         pending = null
     }
 

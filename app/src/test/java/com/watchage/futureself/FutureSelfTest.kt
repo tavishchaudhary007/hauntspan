@@ -106,6 +106,22 @@ class FutureSelfTest {
         assertEquals(Math.round(kotlin.math.abs(a.looksAge - b.looksAge)).toInt(), AgingMath.yearsApart(a, b))
     }
 
+    /** Spec lab-call-phone-cache PC-9.1 gate: the screen and the background build get the same ages from the same inputs. */
+    @Test fun todayGivesTheSameAgesAsTheScreensCall() {
+        val snaps = fixture()
+        val day = LocalDate.of(2026, 11, 30)
+        val today = FutureAges.today(snaps, day)!!
+        val ctx = ToolContext(snaps, 33.0, day)
+        val direct = FutureAges.looks(ToolRegistry(ctx), 33.0, ctx.result)!!
+        assertEquals(33.0, today.chronological, 0.0)
+        for (t in direct.keys) assertEquals(direct.getValue(t).looksAge, today.looks.getValue(t).looksAge, 0.0)
+    }
+
+    /** No data: nothing is computed, so the background build has no age to guess (it skips). */
+    @Test fun todayIsNullWithoutData() {
+        assertEquals(null, FutureAges.today(emptyList(), LocalDate.of(2026, 11, 30)))
+    }
+
     private fun fixture(): List<HealthSnapshot> {
         val today = LocalDate.of(2026, 11, 30)
         return (0 until 40).map { i ->
