@@ -59,6 +59,8 @@ def table(report: dict, client_first_s: float | None = None, client_total_s: flo
     marks = report.get("marks", {})
     lines.append("marks (seconds since the request started): " + ", ".join(f"{k} {v:.1f} s" for k, v in marks.items()))
     lines.append(f"peak VRAM {report.get('vram_peak_gb')} GB   flags {report.get('flags')}")
+    if report.get("batches"):
+        lines.append(f"batch sizes (probed at warm-up): {report['batches']}")
     share = detect_share(report)
     if share is not None:
         lines.append(f"face detection is {100 * share:.0f} % of the line (the rule: over 25 % means try a thread pool first)")
@@ -93,7 +95,7 @@ def forget_line(session_dir: str, key: str) -> None:
 
 def run(flags: dict | None = None, text: str = "You slept too little this week, and it shows.", timeline: str = "as_is",
         runs: int = 2, label: str = "run", port: int = 8000, token: str = "", log: str = "/content/lab_server.log",
-        sessions: str = "/tmp/hauntspan/*/", save_clip_as: str | None = None, check: str | None = None) -> list[dict]:
+        sessions: str = "/tmp/hauntspan/*/", save_clip_as: str | None = None, check: str | None = None, batches: dict | None = None) -> list[dict]:
     """Renders [text] [runs] times on the newest session with [flags] set, prints the table of each run and returns the reports."""
     sys.path.insert(0, str(Path(__file__).parent))
     from cache import clip_key
@@ -102,6 +104,13 @@ def run(flags: dict | None = None, text: str = "You slept too little this week, 
         print("flags now:", json.loads(lab.call("/flags", flags)))
     else:
         print("flags:", json.loads(lab.call("/flags")))
+    if batches:
+        print("batch sizes now:", json.loads(lab.call("/batches", batches)))
+    else:
+        try:
+            print("batch sizes:", json.loads(lab.call("/batches")))
+        except Exception:      # noqa: BLE001 - an older lab without the route
+            pass
     sid, sdir = newest_session(sessions)
     if check:
         # A local self-check of one task (e.g. "source_cache": the same face and motion rendered with the cache off and on, frames compared).
@@ -145,4 +154,6 @@ def run(flags: dict | None = None, text: str = "You slept too little this week, 
             print(f"saved the clip: /content/compare/{save_clip_as}.mp4")
     Path(f"/content/bench_{label}.json").write_text(json.dumps(reports, indent=1)) if Path("/content").exists() else None
     return reports
+
+
 

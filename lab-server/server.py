@@ -262,6 +262,24 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         except TypeError as e:
             raise HTTPException(status_code=400, detail=f"flag {e.args[0]} must be true or false") from e
 
+    @app.get("/batches", dependencies=[Depends(auth)])
+    def get_batches() -> dict:
+        """Spec lab-call-speed task 5: the MuseTalk batch sizes in use (local, not in the Worker's list)."""
+        fn = getattr(models, "get_batches", None)
+        if fn is None:
+            raise HTTPException(status_code=501, detail="this lab has no batch sizes")
+        return fn()
+
+    @app.post("/batches", dependencies=[Depends(auth)])
+    def set_batches(sizes: dict) -> dict:
+        fn = getattr(models, "set_batches", None)
+        if fn is None:
+            raise HTTPException(status_code=501, detail="this lab has no batch sizes")
+        try:
+            return gpu.submit(fn, sizes).result()
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"bad batch size {e.args[0]}") from e
+
     SELF_CHECKS = {"source_cache": "check_source_cache", "fast_prep": "check_fast_prep"}
 
     @app.post("/selfcheck", dependencies=[Depends(auth)])
@@ -734,8 +752,17 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             with timing.active(timer):
                 render_sentence(s, tl, WARMUP_TEXT, name="warmup")
             secs = round(time.time() - t0, 2)
+            # Task 5: the batch sizes that fit this GPU, probed now that the line has shown the real tensor shapes.
+            batches = None
+            if hasattr(models, "probe_batches") and os.environ.get("LAB_BATCH_PROBE", "1") == "1":
+                try:
+                    batches = gpu.submit(models.probe_batches).result()
+                    print(f"[batch] {json.dumps(batches)}", flush=True)
+                except Exception as e:      # noqa: BLE001 - the starting sizes stay
+                    batches = {"error": type(e).__name__}
+                    print(f"[batch] probe failed: {type(e).__name__}", flush=True)
             with warm_lock:
-                warm.update(state="done", seconds=secs, error=None)
+                warm.update(state="done", seconds=secs, error=None, batches=batches)
             print(f"[warmup] {s.id[:6]} one dummy line in {secs} s; substages {json.dumps(timer.snapshot()['sub'])}", flush=True)
         except Exception as e:      # noqa: BLE001 - a warm-up problem must never break a call
             traceback.print_exc()
@@ -932,7 +959,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             if first_clip is not None:
                 snap["marks"]["clip_ready"] = round(first_clip, 3)
             report = {"state": job.state, "total": round(time.time() - t_job, 3), "stages": {k: round(v, 3) for k, v in totals.items() if v >= 0.005},
-                      "sub": snap["sub"], "calls": snap["calls"], "marks": snap["marks"], "vram_peak_gb": timing.vram_peak_gb(), "flags": flags.snapshot()}
+                      "sub": snap["sub"], "calls": snap["calls"], "marks": snap["marks"], "vram_peak_gb": timing.vram_peak_gb(), "flags": flags.snapshot(), "batches": warm.get("batches")}
             print(f"[speak] {tag0} timing {json.dumps(report)}", flush=True)
             scope.__exit__(None, None, None)
 
@@ -1099,5 +1126,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
 
 

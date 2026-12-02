@@ -96,6 +96,7 @@ class LipSyncer:
         self.vae_batch = int(os.environ.get("LAB_VAE_BATCH", "16"))
         self.parse_batch = int(os.environ.get("LAB_PARSE_BATCH", "16"))
         self._detect_threads = max(1, int(os.environ.get("LAB_DETECT_THREADS", "4")))
+        self._shapes = None            # the real UNet input shapes, seen on the first line (for probe_batches)
         self.avatars: dict[str, Avatar] = {}
 
     # ------------------------------------------------------------------ per-line prep (spec lab-call-speed SP-4)
@@ -217,6 +218,77 @@ class LipSyncer:
         many = fast.latent_means(self.vae, torch, crops, self.vae_batch)
         res["latent_mean_max_abs"] = round(float(max((a - b).abs().max().item() for a, b in zip(one, many))), 5)
         return res
+    # ------------------------------------------------------------------ batch sizes (spec lab-call-speed SP-4, task 5)
+
+    def get_batches(self) -> dict:
+        return {"unet_and_decode": self.batch, "vae_encode": self.vae_batch, "face_parse": self.parse_batch}
+
+    def set_batches(self, sizes: dict) -> dict:
+        """Sets the batch sizes by hand (the benchmark cell compares them); unknown names and sizes under 1 are refused."""
+        names = {"unet_and_decode": "batch", "vae_encode": "vae_batch", "face_parse": "parse_batch"}
+        for k, v in sizes.items():
+            if k not in names or not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                raise ValueError(k)
+        for k, v in sizes.items():
+            setattr(self, names[k], v)
+        return self.get_batches()
+
+    @staticmethod
+    def _oom(e: BaseException) -> bool:
+        return type(e).__name__ == "OutOfMemoryError"
+
+    def _unet_decode(self, wb, lb, dtype) -> list:
+        """The UNet and the VAE decode on one batch (or a half of it): the frames, as MuseTalk computes them."""
+        with timing.stage("mt.unet"):
+            feat = self.pe(wb.to(self.device))
+            pred = self.unet.model(lb.to(device=self.device, dtype=dtype), self.timesteps, encoder_hidden_states=feat).sample
+        with timing.stage("mt.vae_decode"):
+            return list(self.vae.decode_latents(pred.to(dtype=self.vae.vae.dtype)))
+
+    def probe_batches(self, candidates=(64, 48, 32, 24, 16, 12, 8)) -> dict:
+        """Picks the largest batch that fits for the UNet with its VAE decode, the VAE encode and the face parser: each is tried largest
+        first with dummy data of the real shapes, an out-of-memory error means the next size down, and a size must also stay within 60 %
+        of the free VRAM so a line rendering next to it (spec SP-6) still fits. Called once, after the warm-up line (which shows the
+        real tensor shapes). LAB_UNET_BATCH, LAB_VAE_BATCH and LAB_PARSE_BATCH, when set, win over the probe."""
+        import os
+        from PIL import Image
+        torch = self.torch
+        if self._shapes is None:
+            return {"skipped": "no lip-sync batch seen yet"}
+        free0 = torch.cuda.mem_get_info()[0]
+        dtype = self.unet.model.dtype
+
+        def peak_of(fn) -> int:
+            torch.cuda.synchronize(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
+            base = torch.cuda.memory_allocated()
+            try:
+                with torch.no_grad():
+                    fn()
+                torch.cuda.synchronize()
+                return int(torch.cuda.max_memory_allocated() - base)
+            finally:
+                torch.cuda.empty_cache()
+
+        def unet_try(n):
+            wb = torch.zeros((n,) + self._shapes["wb"], device=self.device, dtype=dtype)
+            lb = torch.zeros((n,) + self._shapes["lb"], device=self.device, dtype=dtype)
+            return peak_of(lambda: self._unet_decode(wb, lb, dtype))
+
+        crops = np.zeros((256, 256, 3), np.uint8)
+        blank = Image.new("RGB", (512, 512))
+        info: dict = {}
+        for name, env, attr, fn in (("unet_and_decode", "LAB_UNET_BATCH", "batch", unet_try),
+                                    ("vae_encode", "LAB_VAE_BATCH", "vae_batch", lambda n: peak_of(lambda: fast.latents_batched(self.vae, torch, [crops] * n, n))),
+                                    ("face_parse", "LAB_PARSE_BATCH", "parse_batch", lambda n: peak_of(lambda: self._net_run([blank] * n)))):
+            if os.environ.get(env):
+                info[name] = {"batch": getattr(self, attr), "source": f"{env} (set by hand)"}
+                continue
+            n, peak, tried = fast.pick_batch(candidates, fn, free0)
+            setattr(self, attr, n)
+            info[name] = {"batch": n, "peak_gb": None if peak is None else round(peak / 1e9, 2), "tried": [f"{t[0]}:{t[2]}" for t in tried]}
+        info["free_vram_gb_before"] = round(free0 / 1e9, 2)
+        return info
+
     def lipsync(self, base: Path, start_s: float, audio: Path, out: Path) -> Path:
         av = self._avatar(base)
         n = len(av.frames)
@@ -234,11 +306,9 @@ class LipSyncer:
         idx = 0
         with self.torch.no_grad():
             for wb, lb in self.datagen(chunks, latents, self.batch):
-                with timing.stage("mt.unet"):
-                    feat = self.pe(wb.to(self.device))
-                    pred = self.unet.model(lb.to(device=self.device, dtype=dtype), self.timesteps, encoder_hidden_states=feat).sample
-                with timing.stage("mt.vae_decode"):
-                    decoded = list(self.vae.decode_latents(pred.to(dtype=self.vae.vae.dtype)))
+                if self._shapes is None:                  # the real tensor shapes, kept for the batch probe (SP-4, task 5)
+                    self._shapes = {"wb": tuple(wb.shape[1:]), "lb": tuple(lb.shape[1:])}
+                decoded = fast.run_halving(wb.shape[0], lambda a, b, wb=wb, lb=lb: self._unet_decode(wb[a:b], lb[a:b], dtype), self._oom)
                 for res in decoded:
                     with timing.stage("mt.blend"):
                         i = idx % n
@@ -253,5 +323,6 @@ class LipSyncer:
                             "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(out)], check=True)
         silent.unlink(missing_ok=True)
         return out
+
 
 

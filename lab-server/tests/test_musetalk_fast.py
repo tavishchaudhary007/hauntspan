@@ -257,3 +257,46 @@ def test_batched_latents_equal_musetalks_one_frame_at_a_time_in_order():
     assert len(got) == 7 and all(g.shape == (1, 8, 4, 4) for g in got)
     for crop, g in zip(crops, got):
         assert np.allclose(np.asarray(g), vae.get_latents_for_unet(crop), atol=1e-6)
+
+
+# ---------------------------------------------------------------- batch sizes (task 5)
+
+class OutOfMemoryError(RuntimeError):
+    """Named like torch.cuda.OutOfMemoryError: the code recognises it by name, so it needs no torch."""
+
+
+def test_pick_batch_takes_the_largest_size_that_runs_and_fits_and_logs_what_it_tried():
+    free = 4_000_000_000
+
+    def try_batch(n):
+        if n > 32:
+            raise OutOfMemoryError("CUDA out of memory")
+        return n * 50_000_000                 # 32 -> 1.6 GB peak, 24 -> 1.2 GB
+
+    n, peak, tried = fast.pick_batch((64, 48, 32, 24, 16), try_batch, free)
+    assert n == 32 and peak == 1_600_000_000
+    assert tried == [(64, None, "oom"), (48, None, "oom"), (32, 1_600_000_000, "ok")]
+    # it also has to leave room for a line rendering next to it: 60 % of the free memory, not all of it
+    n, _, tried = fast.pick_batch((64, 48, 32, 24, 16), lambda n: n * 100_000_000, free)
+    assert n == 24 and tried[0][2] == "too big" and tried[-1][2] == "ok"
+    assert fast.pick_batch((16, 8), lambda n: 10 ** 12, free)[0] == 8          # nothing fits: the smallest
+    with pytest.raises(ValueError):
+        fast.pick_batch((16,), lambda n: (_ for _ in ()).throw(ValueError("a real bug is not hidden")), free)
+
+
+def test_a_batch_that_runs_out_of_memory_is_split_in_halves_and_still_gives_every_frame():
+    calls = []
+
+    def run(a, b):
+        calls.append((a, b))
+        if b - a > 4:
+            raise OutOfMemoryError("CUDA out of memory")
+        return [f"frame{i}" for i in range(a, b)]
+
+    out = fast.run_halving(16, run, lambda e: type(e).__name__ == "OutOfMemoryError")
+    assert out == [f"frame{i}" for i in range(16)]                       # all frames, in order
+    assert calls[0] == (0, 16) and (0, 8) in calls and (0, 4) in calls
+    with pytest.raises(RuntimeError):                                    # anything else is not swallowed
+        fast.run_halving(4, lambda a, b: (_ for _ in ()).throw(RuntimeError("boom")), lambda e: False)
+    with pytest.raises(OutOfMemoryError):                                # one frame that still does not fit is an error
+        fast.run_halving(3, lambda a, b: (_ for _ in ()).throw(OutOfMemoryError("x")), lambda e: True)

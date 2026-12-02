@@ -90,6 +90,42 @@ def latent_means(vae, torch, crops_bgr, batch: int) -> list:
     return out
 
 
+# ---------------------------------------------------------------- batch sizes
+
+def pick_batch(candidates, try_batch, free_bytes: int, share: float = 0.6):
+    """The largest of [candidates] (tried largest first) that runs and whose peak memory stays within [share] of [free_bytes].
+    [try_batch](n) -> the peak bytes it used, or raises an out-of-memory error. Returns (n, peak, tried): tried is a list of
+    (n, peak or None, "ok" | "too big" | "oom"). When none fits, the smallest candidate."""
+    tried = []
+    for n in sorted(candidates, reverse=True):
+        try:
+            peak = try_batch(n)
+        except Exception as e:      # noqa: BLE001
+            if type(e).__name__ == "OutOfMemoryError" or isinstance(e, MemoryError):
+                tried.append((n, None, "oom"))
+                continue
+            raise
+        if peak <= share * free_bytes:
+            tried.append((n, peak, "ok"))
+            return n, peak, tried
+        tried.append((n, peak, "too big"))
+    return min(candidates), None, tried
+
+
+def run_halving(n_items: int, run, is_oom) -> list:
+    """run(start, stop) -> a list of results for items start..stop. On an out-of-memory error (per [is_oom]) the slice is split in
+    two and each half run again, down to one item: a batch that no longer fits still produces every frame."""
+    def go(a: int, b: int) -> list:
+        try:
+            return list(run(a, b))
+        except Exception as e:      # noqa: BLE001
+            if not is_oom(e) or b - a <= 1:
+                raise
+            mid = (a + b) // 2
+            return go(a, mid) + go(mid, b)
+    return go(0, n_items)
+
+
 # ---------------------------------------------------------------- face parsing and masks
 
 def jaw_postprocess(parsing: np.ndarray, kernel, cheek_kernel, cheek_mask) -> Image.Image:

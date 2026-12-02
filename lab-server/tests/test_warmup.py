@@ -95,3 +95,73 @@ def test_it_gives_way_to_a_real_request_and_warms_up_after_the_next_session(tmp_
         ready(c)                                                  # the next session is free
         wait_state(c, {"done"})
         assert models.texts.count("Hm.") == 1
+
+
+class Probing(Spy):
+    def __init__(self, fail=False):
+        super().__init__()
+        self.probes, self.probe_fails = 0, fail
+
+    def probe_batches(self):
+        self.probes += 1
+        if self.probe_fails:
+            raise RuntimeError("no gpu")
+        return {"gpu": "Fake T4", "unet_and_decode": {"batch": 32}}
+
+
+def test_the_warm_up_probes_the_batch_sizes_once_and_reports_them(tmp_path, monkeypatch):
+    monkeypatch.delenv("LAB_BATCH_PROBE", raising=False)
+    models = Probing()
+    with TestClient(make(tmp_path, models)) as c:
+        sid, _ = ready(c)
+        w = wait_state(c, {"done"})
+        assert w["batches"] == {"gpu": "Fake T4", "unet_and_decode": {"batch": 32}} and models.probes == 1
+        ready(c)
+        time.sleep(0.3)
+        assert models.probes == 1                                      # once per process
+
+
+def test_a_failing_probe_leaves_the_starting_sizes_and_never_breaks_the_warm_up(tmp_path, monkeypatch):
+    monkeypatch.delenv("LAB_BATCH_PROBE", raising=False)
+    models = Probing(fail=True)
+    with TestClient(make(tmp_path, models)) as c:
+        ready(c)
+        w = wait_state(c, {"done"})
+        assert w["batches"] == {"error": "RuntimeError"}
+
+
+def test_the_probe_can_be_switched_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAB_BATCH_PROBE", "0")
+    models = Probing()
+    with TestClient(make(tmp_path, models)) as c:
+        ready(c)
+        w = wait_state(c, {"done"})
+        assert models.probes == 0 and w["batches"] is None
+
+
+
+class Sized(Spy):
+    def __init__(self):
+        super().__init__()
+        self.sizes = {"unet_and_decode": 16, "vae_encode": 16, "face_parse": 16}
+
+    def get_batches(self):
+        return dict(self.sizes)
+
+    def set_batches(self, sizes):
+        for k, v in sizes.items():
+            if k not in self.sizes or v < 1:
+                raise ValueError(k)
+        self.sizes.update(sizes)
+        return dict(self.sizes)
+
+
+def test_batches_route_reads_and_sets_the_sizes_and_refuses_bad_ones(tmp_path):
+    with TestClient(make(tmp_path, Sized())) as c:
+        assert c.get("/batches", headers=AUTH).json()["unet_and_decode"] == 16
+        assert c.post("/batches", json={"unet_and_decode": 32}, headers=AUTH).json()["unet_and_decode"] == 32
+        assert c.post("/batches", json={"nope": 8}, headers=AUTH).status_code == 400
+        assert c.post("/batches", json={"vae_encode": 0}, headers=AUTH).status_code == 400
+        assert c.get("/batches").status_code == 401
+    with TestClient(make(tmp_path / "other", Spy())) as c:
+        assert c.get("/batches", headers=AUTH).status_code == 501                   # a lab without batch sizes

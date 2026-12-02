@@ -96,6 +96,18 @@ class RealModels:
         """SP-3 self-check (cell 7d): the same line with the LivePortrait source cache off and on, frames compared."""
         return self.animator.check_source_cache(face, track, workdir)
 
+    def get_batches(self):
+        return self.lips.get_batches()
+
+    def set_batches(self, sizes):
+        return self.lips.set_batches(sizes)
+
+    def probe_batches(self):
+        """SP-4 task 5: the batch sizes that fit this GPU (MuseTalk's UNet and decode, VAE encode, face parser), logged with its name."""
+        info = self.lips.probe_batches()
+        info["gpu"] = self.gpu
+        return info
+
     def check_fast_prep(self, face, track, workdir):
         """SP-4 self-check (cell 7d): MuseTalk's prep of one line's frames, per frame and batched, compared."""
         moving = self.animator.animate_track(face, track, workdir / "moving.mp4")
@@ -154,5 +166,7 @@ class RealModels:
         except Exception:      # noqa: BLE001 - never leak details
             self._age_failed = True
             return None
+
+
 
 
