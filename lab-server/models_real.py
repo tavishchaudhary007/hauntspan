@@ -92,6 +92,10 @@ class RealModels:
         with timing.stage("age_voice.compute"):
             return aged_voice.as_dict(aged_voice.age_voice(src, out, looks, real, seed))
 
+    def check_source_cache(self, face, track, workdir):
+        """SP-3 self-check (cell 7d): the same line with the LivePortrait source cache off and on, frames compared."""
+        return self.animator.check_source_cache(face, track, workdir)
+
     def animate_track(self, face, track, out):
         """RR-2: LivePortrait driven by a generated motion track."""
         return self.animator.animate_track(face, track, out)
@@ -145,3 +149,4 @@ class RealModels:
         except Exception:      # noqa: BLE001 - never leak details
             self._age_failed = True
             return None
+

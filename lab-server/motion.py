@@ -10,8 +10,11 @@ from __future__ import annotations
 import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import flags
+import source_cache
 import timing
 
 FPS = 25
@@ -163,6 +166,7 @@ class Animator:
         base = ArgumentConfig(flag_use_half_precision=True).__dict__
         self.pipeline = LivePortraitPipeline(inference_cfg=partial(InferenceConfig, base), crop_cfg=partial(CropConfig, base))
         self._instrument()
+        self._install_source_cache()
 
     # LivePortrait's own steps as substages of lp.execute (spec lab-call-speed SP-1). Its code lives in the Colab clone, not here:
     # a name the pinned commit does not have is skipped, and the line below says which were wrapped and which were not.
@@ -174,6 +178,54 @@ class Animator:
     }
     _MODULE_STEPS = {"paste_back": "lp.pasteback", "prepare_paste_back": "lp.pasteback_mask", "images2video": "lp.write_video",
                      "load_video": "lp.load_video"}
+
+    def _install_source_cache(self) -> None:
+        """Spec lab-call-speed SP-3: LivePortrait's per-source-image work once per face (flag source_cache, read on every call)."""
+        try:
+            import src.live_portrait_pipeline as lpp
+        except Exception:      # noqa: BLE001 - the cache is optional
+            lpp = None
+        self.source_cache, done, missing = source_cache.install(self.pipeline, lpp, lambda: flags.get("source_cache"))
+        print(f"[source-cache] wrapped: {done}; not found: {missing}", flush=True)
+
+    def check_source_cache(self, face: Path, track, workdir: Path) -> dict:
+        """Renders [face] with [track] three times (cache off; cache on, computing; cache on, reusing) and compares the frames: a
+        difference means the cache changed the output. Local self-check for the benchmark cell; leaves the flag as it was."""
+        import cv2
+        import numpy as np
+
+        def frames(p: Path):
+            cap, out = cv2.VideoCapture(str(p)), []
+            while True:
+                ok, f = cap.read()
+                if not ok:
+                    break
+                out.append(f.astype(np.int16))
+            cap.release()
+            return out
+
+        prev = flags.get("source_cache")
+        runs = []
+        try:
+            self.source_cache.clear()
+            for label, on in (("off", False), ("on_first", True), ("on_reused", True)):
+                flags.update({"source_cache": on})
+                path = workdir / f"cmp_{label}.mp4"
+                t0 = time.perf_counter()
+                self.animate_track(face, track, path)
+                runs.append((label, time.perf_counter() - t0, frames(path)))
+        finally:
+            flags.update({"source_cache": prev})
+
+        def diff(a, b):
+            n = min(len(a), len(b))
+            d = [np.abs(a[i] - b[i]) for i in range(n)]
+            return {"frames": n, "same_frame_count": len(a) == len(b), "max_abs": int(max(x.max() for x in d)),
+                    "mean_abs": round(float(np.mean([x.mean() for x in d])), 4)}
+
+        return {"seconds": {label: round(s, 2) for label, s, _ in runs},
+                "off_vs_on_first": diff(runs[0][2], runs[1][2]), "off_vs_on_reused": diff(runs[0][2], runs[2][2]),
+                "cache": self.source_cache.stats()}
 
     def _instrument(self) -> None:
         wrapped, missing = [], []
@@ -277,3 +329,4 @@ class Animator:
         # A slower driver needs more footage to fill the same loop.
         plan = SegmentScheduler(segments, rng).plan(seconds * speed)
         return build_driver(footage, plan, out, speed)
+

@@ -93,7 +93,7 @@ def forget_line(session_dir: str, key: str) -> None:
 
 def run(flags: dict | None = None, text: str = "You slept too little this week, and it shows.", timeline: str = "as_is",
         runs: int = 2, label: str = "run", port: int = 8000, token: str = "", log: str = "/content/lab_server.log",
-        sessions: str = "/tmp/hauntspan/*/", save_clip_as: str | None = None) -> list[dict]:
+        sessions: str = "/tmp/hauntspan/*/", save_clip_as: str | None = None, check: str | None = None) -> list[dict]:
     """Renders [text] [runs] times on the newest session with [flags] set, prints the table of each run and returns the reports."""
     sys.path.insert(0, str(Path(__file__).parent))
     from cache import clip_key
@@ -103,6 +103,11 @@ def run(flags: dict | None = None, text: str = "You slept too little this week, 
     else:
         print("flags:", json.loads(lab.call("/flags")))
     sid, sdir = newest_session(sessions)
+    if check:
+        # A local self-check of one task (e.g. "source_cache": the same face and motion rendered with the cache off and on, frames compared).
+        res = json.loads(lab.call("/selfcheck", {"session_id": sid, "timeline": timeline, "name": check}, timeout=1800))
+        print(f"===== self-check {check}\n" + json.dumps(res, indent=1))
+        return []
     reports = []
     for n in range(1, runs + 1):
         rid = f"bench-{label}-{n}-{int(time.time()) % 100000}"
@@ -140,3 +145,4 @@ def run(flags: dict | None = None, text: str = "You slept too little this week, 
             print(f"saved the clip: /content/compare/{save_clip_as}.mp4")
     Path(f"/content/bench_{label}.json").write_text(json.dumps(reports, indent=1)) if Path("/content").exists() else None
     return reports
+
