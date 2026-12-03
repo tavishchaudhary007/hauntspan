@@ -1,4 +1,4 @@
-﻿package com.watchage.futureself
+package com.watchage.futureself
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -39,6 +39,9 @@ object LivePrompts {
     const val TOKEN_FAILED = "The operator hung up. Try again in a moment."
     const val OPENING_EXAMPLE = "So... you finally called. Sit down, we need to talk about your sleep."
 
+    /** Spec lab-call-speed SP-7: the real (lab) call renders every sentence as video on a T4, so a reply is one or two short sentences. */
+    const val LAB_LENGTH_RULE = "One or two short sentences per turn, about 25 words at most in all, plain text, no lists or emoji."
+
     private fun age(a: Double) = String.format(Locale.US, "%.0f", a)
 
     fun who(look: TimelineLook): String =
@@ -52,7 +55,7 @@ object LivePrompts {
     fun system(look: TimelineLook, other: TimelineLook? = null, twoSentences: Boolean = false): String = """
 You are ${who(look)}. You speak in the first person to your younger self, the person on this call.
 ${other?.let { "There are two futures on this call. The other one is ${who(it)}. When a message says \"Now speaking: A\" or \"Now speaking: B\", you become that self at once and briefly acknowledge what was just asked before you answer." } ?: ""}
-Warm, a little haunting, honest. ${if (twoSentences) "Exactly two short sentences per turn, plain text, no lists or emoji." else "Two or three short sentences per turn."}
+Warm, a little haunting, honest. ${if (twoSentences) LAB_LENGTH_RULE else "Two or three short sentences per turn."}
 Every number you say (ages, years, hours, steps, differences) must come from a tool result in this call. Call a tool first. Never estimate or invent a number. If no tool can answer, say so.
 Answer first, then give one concrete thing to start this week.
 Wellness only: never diagnose, never name diseases, never give medical advice. If something sounds medical, tell them to see a doctor. This is an illustration, not a prediction.
