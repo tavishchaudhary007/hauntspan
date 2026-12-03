@@ -28,6 +28,7 @@ import com.watchage.futureself.LightWrap
 import com.watchage.futureself.gl.PackedVideoRenderer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -115,8 +116,9 @@ private val Muted = Color(0xFFB4BEC8)
 
 /** One-time setup for the realistic call: consent line, voice script, 10 s video, photo, upload. */
 @Composable
-fun LabSetupFlow(ui: LabUi, c: LabController, still: Boolean, onBack: () -> Unit) {
+fun LabSetupFlow(ui: LabUi, c: LabController, still: Boolean, onBack: () -> Unit, onLeave: () -> Unit = onBack) {
     val context = LocalContext.current
+    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var mic by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { mic = it }
     when (ui.step) {
@@ -130,9 +132,17 @@ fun LabSetupFlow(ui: LabUi, c: LabController, still: Boolean, onBack: () -> Unit
         LabStep.SCRIPT -> ScriptVideoStep(ui, c, onBack)
         LabStep.VIDEO -> VideoStep(ui, c, onBack)
         LabStep.PHOTO -> CaptureScreen(onCaptured = { c.photoDone(it) }, onBack = onBack)
-        LabStep.UPLOAD, LabStep.BREWING -> BrewingContent(ui, still)
+        LabStep.UPLOAD, LabStep.BREWING -> BrewingContent(ui, still, onBackground = {
+            // BP-13: the notification needs the permission on Android 13+; the job runs either way.
+            if (android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+            c.continueInBackground(); onLeave()
+        })
         LabStep.DONE -> Done(ui, onBack)
         LabStep.FAILED -> Centre(ui.message ?: "The brew failed.", onBack, action = "Try again" to { c.upload() })
+        // BP-8: a lost session is never rebuilt on its own; only "Try again" starts a new build.
+        LabStep.EXPIRED -> Centre("Your future self faded before the ritual ended. Summon again?", null, action = "Try again" to { c.summonAgain() },
+            second = "Not now" to { c.notNow(); onBack() })
     }
 }
 
@@ -269,13 +279,18 @@ private fun ScriptVideoStep(ui: LabUi, c: LabController, onBack: () -> Unit) {
 
 /** Stage 2 of loading (FSV2-5.2): the calm loop with the lab's honest progress line. */
 @Composable
-fun BrewingContent(ui: LabUi, still: Boolean) {
+fun BrewingContent(ui: LabUi, still: Boolean, onBackground: (() -> Unit)? = null) {
     val line = when {
         ui.step == LabStep.UPLOAD -> "Sending your photo, video and voice to the lab\u2026"
         ui.statusLine.isNotBlank() -> ui.statusLine
         else -> stageText(ui.stage)
     }
-    CalmLoop(line, ui.progress.toFloat(), still)
+    // BP-1: the outlined "Continue in background" button under the progress line (placement A, agreed with the user).
+    CalmLoop(line, ui.progress.toFloat(), still, bottomSlot = onBackground?.let { go -> {
+        OutlinedButton(onClick = go, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), border = BorderStroke(1.dp, Premium.Lamp.copy(alpha = 0.6f))) {
+            Text("Continue in background", color = Premium.TextPrimary)
+        }
+    } })
 }
 
 private fun stageText(stage: String): String = when {

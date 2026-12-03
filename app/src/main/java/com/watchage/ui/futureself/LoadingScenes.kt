@@ -7,7 +7,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -149,12 +151,15 @@ private fun DrawScope.drawSkeleton(w: Float, h: Float, ts: Float, writing: Float
     drawPath(quill, Color(0xFFBFC7D6))
 }
 
+/** Space under the progress line for the "Continue in background" button (48 dp button + 20 dp gap). */
+private val SLOT_RESERVE = 68.dp
+
 /**
  * Stage 2 (FSV2-5.2): a calm loop (candle with drifting embers, slow fog, a soft hum at about six
  * breaths a minute) with honest progress lines from the lab. Still: a static frame with the text.
  */
 @Composable
-internal fun CalmLoop(line: String, progress: Float?, still: Boolean) {
+internal fun CalmLoop(line: String, progress: Float?, still: Boolean, bottomSlot: (@Composable BoxScope.() -> Unit)? = null) {
     var t by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(still) { if (!still) { val s = withFrameNanos { it }; while (true) withFrameNanos { t = (it - s) / 1e9f } } }
     if (!still && !LocalInspectionMode.current) Hum()
@@ -184,10 +189,14 @@ internal fun CalmLoop(line: String, progress: Float?, still: Boolean) {
                 drawCircle(Color(0xFFFF9A3C).copy(alpha = (1f - life) * 0.8f), radius = 2.5f + 2f * (1 - life), center = Offset(x, y))
             }
         }
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(28.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // BP-1: with a bottom slot (the "Continue in background" button) its space is reserved from the first frame, so nothing
+        // moves when it is there; the candle, its animation and the progress bar itself are unchanged.
+        val reserve = if (bottomSlot != null) SLOT_RESERVE else 0.dp
+        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(28.dp).padding(bottom = reserve).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(line, color = Color.White, fontFamily = LabNotes, fontSize = 18.sp)
             if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = Premium.Lamp, trackColor = Color(0xFF1E1E1F))
         }
+        if (bottomSlot != null) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 28.dp).padding(bottom = 20.dp).fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) { bottomSlot() }
     }
 }
 

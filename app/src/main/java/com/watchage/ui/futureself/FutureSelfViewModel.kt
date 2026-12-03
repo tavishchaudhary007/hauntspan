@@ -135,6 +135,23 @@ class FutureSelfViewModel @Inject constructor(
     val lab = LabController(context, viewModelScope, client, { registry }, { result }, { chronological }, { _ui.value.looks }, { renderer })
         .also { it.onLabUnavailable = { q -> switchToDevice(q) } }
 
+    /**
+     * Spec future-self-background-preparation BP-4: reopening Future Self while a preparation runs (or after it expired) shows the
+     * candle (or the question) instead of the reveal, once; it never starts a second job.
+     */
+    private var resumeChecked = false
+    init {
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(_ui, lab.ui) { f, l -> f.phase to l.step }.collect { (phase, step) ->
+                if (resumeChecked) return@collect
+                if (phase == Phase.REVEAL && (step == LabStep.UPLOAD || step == LabStep.BREWING || step == LabStep.EXPIRED)) {
+                    resumeChecked = true
+                    set { it.copy(phase = Phase.LAB_SETUP) }
+                } else if (phase == Phase.LAB_SETUP || phase == Phase.CALL || phase == Phase.LAB_CALL) resumeChecked = true
+            }
+        }
+    }
+
     /** LS-5: the question the user asked when the lab gave up, sent to the on-device call once it is live. */
     private var pendingQuestion: String? = null
 

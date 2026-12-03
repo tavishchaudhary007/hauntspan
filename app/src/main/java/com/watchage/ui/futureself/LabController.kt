@@ -40,6 +40,11 @@ import com.watchage.futureself.lab.LabStore
 import com.watchage.futureself.lab.LabUpload
 import com.watchage.futureself.lab.PlaybackPlanner
 import com.watchage.futureself.lab.WavRecorder
+import com.watchage.futureself.lab.prepare.Prepare
+import com.watchage.futureself.lab.prepare.PrepareMachine
+import com.watchage.futureself.lab.prepare.PreparePhase
+import com.watchage.futureself.lab.prepare.PrepareState
+import com.watchage.futureself.lab.prepare.PrepareStore
 import com.watchage.futureself.lab.retrying
 import com.watchage.network.GhostDoctorClient
 import com.watchage.network.tools.ToolRegistry
@@ -55,7 +60,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class LabStep { INTRO, CONSENT_LINE, SCRIPT, VIDEO, PHOTO, UPLOAD, BREWING, DONE, FAILED }
+/** EXPIRED: the lab lost the session before the ritual ended; the app asks before building again (BP-8). */
+enum class LabStep { INTRO, CONSENT_LINE, SCRIPT, VIDEO, PHOTO, UPLOAD, BREWING, DONE, FAILED, EXPIRED }
 
 /** Spec lab-call-stuck-filler LS-4: a re-setup during a call gives up after this long. */
 private const val RESETUP_MAX_MS = 8 * 60_000L
@@ -136,7 +142,9 @@ class LabController(
         if (lab.isModal == modal || _ui.value.calling) return
         lab = if (modal) modalLab else LabClient(ghost.http)
         cacheSyncRef = null
-        LabStore.setSession(context, null)
+        // A session belongs to one lab: it is kept when the stored preparation says it belongs to the lab we switch to.
+        val mine = PrepareStore.read(context).let { it.modal == modal && it.sessionId != null && it.sessionId == LabStore.session(context) }
+        if (!mine) LabStore.setSession(context, null)
         set { it.copy(setupDone = false, modal = modal) }
         com.watchage.futureself.lab.LabDevice.setLastLabModal(context, modal)
         LabLog.i("call", "lab: ${if (modal) "Modal" else "Colab"}")
@@ -158,6 +166,8 @@ class LabController(
             refreshSaved()
             if (hasSession()) { set { it.copy(setupDone = true) }; ready() }
         }
+        // Spec future-self-background-preparation BP-3, BP-4: the screen follows the background job's stored state.
+        scope.launch { PrepareStore.flow(context).collect { onPrepare(it) } }
     }
 
     /** The saved take (spec future-self-reuse-recording), in the folder the flow records into. */
@@ -195,7 +205,7 @@ class LabController(
                 else Readiness.ASLEEP.also { LabLog.i("call", "modal lab not answering") }
             val s = LabStore.session(context) ?: return@withContext Readiness.NO_SESSION.also { LabLog.i("call", "modal lab awake, no session yet") }
             return@withContext if (lab.status(s)?.done == true) Readiness.READY else if (lab.gone(s)) {
-                LabStore.setSession(context, null); set { it.copy(setupDone = false) }; Readiness.GONE
+                LabStore.setSession(context, null); lost = true; set { it.copy(setupDone = false) }; Readiness.GONE
             } else Readiness.WAIT
         }
         val s = LabStore.session(context) ?: return@withContext Readiness.NO_SESSION.also { LabLog.i("call", "no lab session on this phone") }
@@ -209,6 +219,7 @@ class LabController(
         if (lab.gone(s)) {
             LabStore.setSession(context, null)
             cache.clear()
+            lost = true
             set { it.copy(setupDone = false) }
             LabLog.i("call", "lab awake but the session is gone")
             return@withContext Readiness.GONE
@@ -230,6 +241,9 @@ class LabController(
         scope.launch {
             val reuse = canReuse()
             set { it.copy(savedRecording = reuse) }
+            // BP-8: a lost session asks first; a running job is shown as it is (BP-4).
+            if (lost || PrepareStore.read(context).phase == PreparePhase.EXPIRED) { lost = true; set { it.copy(step = LabStep.EXPIRED) }; return@launch }
+            if (PrepareStore.read(context).phase.running) return@launch
             if (SetupEntry.firstStep(reuse) == LabStep.UPLOAD) upload(newTake = false)
             else set { it.copy(step = LabStep.CONSENT_LINE, message = null) }
         }
@@ -287,12 +301,18 @@ class LabController(
         upload()
     }
 
+    /**
+     * Spec future-self-background-preparation BP-2, BP-4: hands the upload, build, polling and download to the background job
+     * ([Prepare]) and follows its stored state ([onPrepare]). A running job is never started twice.
+     */
     fun upload(newTake: Boolean = true) {
         val lk = looks(); val age = chronological() ?: return
         if (lk.isEmpty()) return
-        set { it.copy(step = LabStep.UPLOAD, progress = 0.0, message = null) }
-        val setupStarted = SystemClock.elapsedRealtime()
+        lost = false
+        set { it.copy(step = LabStep.UPLOAD, progress = 0.0, message = null, statusLine = "") }
         scope.launch(Dispatchers.IO) {
+            val running = PrepareStore.read(context)
+            if (running.phase.running) { onPrepare(running); return@launch }          // BP-4: the stored job drives the screen
             // RU-1.2: a complete new take gets its consent record before it leaves the phone (a retry of the same take,
             // or a reused take, keeps the record it already has).
             if (newTake && !saved.valid()) runCatching {
@@ -304,40 +324,59 @@ class LabController(
             val up = LabUpload(photoFile, videoFile, consentFile,
                 LabConstants.TIMELINES.associateWith { id -> lk.getValue(Timeline.entries.first { it.id == id }).looksAge.coerceIn(10.0, 110.0) },
                 age.coerceIn(10.0, 110.0), declining)
-            val session = runCatching {
-                // Spec lab-call-phone-cache: open from the phone's cache and build only what is missing.
-                cacheSync.open(up)
-            }.getOrElse { e ->
-                val under18 = e is com.watchage.futureself.lab.UnderAgeException
-                // RU-4.1: a refused face is never kept or reused.
-                if (under18) { saved.delete(); set { s -> s.copy(savedRecording = false) } }
-                val msg = if (under18) LabConstants.UNDER_18
-                    else LivePrompts.TOKEN_FAILED.replace("operator", "lab")
-                set { s -> s.copy(step = LabStep.FAILED, message = msg) }
-                return@launch
-            }
-            LabStore.setSession(context, session)
-            set { it.copy(step = LabStep.BREWING, progress = 0.0, stage = "queued") }
-            while (isActive) {
-                val built = lab.buildStatus(session)
-                val st = built?.status
-                if (st == null) { delay(3000); continue }
-                val line = lab.progress(session)?.line ?: ""
-                set { it.copy(progress = st.progress, stage = st.stage, statusLine = line) }
-                if (st.error != null) { set { it.copy(step = LabStep.FAILED, message = "The brew boiled over at ${st.error}. Try again.") }; return@launch }
-                if (st.done) {
-                    cacheSync.storeBuilt(built.items)
-                    LabLog.i("cache", "session ready in ${(SystemClock.elapsedRealtime() - setupStarted) / 1000} s, filler clips ${cacheSync.fillerClipsReused} from the phone, ${cacheSync.fillerClipsRendered} rendered by the lab")
-                    st.clips.forEach { (tl, m) -> m.forEach { (name, url) -> runCatching { cache.put("${name}_$tl", lab.download(url)) } } }
-                    // RU-1.1: the take stays on the phone (app-private) for the next setup, until "Delete my face and voice".
-                    set { it.copy(step = LabStep.DONE, setupDone = true, savedRecording = saved.valid()) }
-                    prerenderChips(session)
-                    return@launch
-                }
-                delay(3000)
-            }
+            Prepare.start(context, lab.isModal, up)
         }
     }
+
+    /** The session was lost or expired: the next setup asks first (BP-8). */
+    private var lost = false
+    private var firstPrepare = true
+    private var prevStep = LabStep.INTRO
+
+    /** BP-3, BP-4: the screen follows the stored state, so reopening shows the same candle, progress or result. */
+    private suspend fun onPrepare(p: PrepareState) {
+        val first = firstPrepare; firstPrepare = false
+        val before = _ui.value.step
+        when (p.phase) {
+            PreparePhase.UPLOADING -> set { it.copy(step = LabStep.UPLOAD, progress = 0.0, message = null) }
+            PreparePhase.BUILDING, PreparePhase.DOWNLOADING ->
+                set { it.copy(step = LabStep.BREWING, progress = p.progress, stage = p.stage, statusLine = p.line, message = null) }
+            PreparePhase.READY -> if (!first) {
+                set { it.copy(step = LabStep.DONE, setupDone = true) }
+                refreshSaved()
+                if (before == LabStep.UPLOAD || before == LabStep.BREWING) {
+                    // The candle screen shows the result itself: no capsule or notification for it (BP-23).
+                    PrepareStore.claimAnnounce(context, com.watchage.futureself.lab.prepare.Announced.SEEN)
+                    p.sessionId?.let { prerenderChips(it) }
+                }
+            }
+            PreparePhase.FAILED -> if (!first) {
+                refreshSaved()
+                val msg = when (p.error) {
+                    PrepareMachine.UNDER_18 -> LabConstants.UNDER_18
+                    "upload" -> LivePrompts.TOKEN_FAILED.replace("operator", "lab")
+                    "clips" -> "The ritual ended with missing pieces. Try again."
+                    else -> "The brew boiled over at ${p.error}. Try again."
+                }
+                set { it.copy(step = LabStep.FAILED, message = msg) }
+            }
+            PreparePhase.EXPIRED -> { lost = true; set { it.copy(step = LabStep.EXPIRED, setupDone = false, message = null) } }
+            PreparePhase.CANCELLED -> if (!first && (before == LabStep.UPLOAD || before == LabStep.BREWING))
+                set { it.copy(step = LabStep.FAILED, message = "The ritual was cancelled.") }
+            PreparePhase.IDLE -> Unit
+        }
+        // The session belongs to one lab: a restored job puts this screen on that lab (the saved session id is kept).
+        if (first && (p.phase.running || p.phase == PreparePhase.READY) && p.modal != lab.isModal) useLab(p.modal)
+    }
+
+    /** BP-8: "Try again" is the only thing that starts a new build after a lost session. */
+    fun summonAgain() { lost = false; upload(newTake = false) }
+
+    /** BP-8: "Not now". */
+    fun notNow() { lost = false; scope.launch { Prepare.dismiss(context) }; set { it.copy(step = LabStep.INTRO) } }
+
+    /** BP-1, BP-6: "Continue in background". The job already runs apart from this screen; this only records the choice. */
+    fun continueInBackground() { scope.launch { Prepare.setBackground(context) } }
 
     /** FR-C.4: the four chips on all three timelines, rendered in the background and cached here. */
     private fun prerenderChips(session: String) {

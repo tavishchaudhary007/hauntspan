@@ -126,6 +126,18 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun startCall(modal: Boolean = false) { if (mic) vm.callBest(true, modal) else { pendingModal = modal; askMic.launch(Manifest.permission.RECORD_AUDIO) } }
     val labUi by vm.lab.ui.collectAsState()
+    // Spec future-self-background-preparation BP-23: the app tells the announce rule where the user is.
+    val onCandle = ui.phase == Phase.LOADING || ui.phase == Phase.PREPARING ||
+        (ui.phase == Phase.LAB_SETUP && (labUi.step == LabStep.UPLOAD || labUi.step == LabStep.BREWING))
+    val inCall = ui.phase == Phase.CALL || ui.phase == Phase.LAB_CALL
+    LaunchedEffect(onCandle, inCall) { com.watchage.futureself.lab.prepare.AppPresence.update { it.copy(onCandleScreen = onCandle, inCall = inCall) } }
+    DisposableEffect(Unit) { onDispose { com.watchage.futureself.lab.prepare.AppPresence.update { it.copy(onCandleScreen = false, inCall = false) } } }
+    // BP-21, BP-30: a tap on the ready capsule starts the call (the user's tap is the action) once the reveal shows.
+    val pendingCall by com.watchage.futureself.lab.prepare.PendingCall.request.collectAsState()
+    LaunchedEffect(pendingCall, ui.phase) {
+        val modal = pendingCall
+        if (modal != null && ui.phase == Phase.REVEAL) { com.watchage.futureself.lab.prepare.PendingCall.request.value = null; startCall(modal) }
+    }
     val actions = CallActions(
         onChip = { vm.chip(it) },
         onSwitch = { vm.switchFuture() },
@@ -175,7 +187,7 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
                 onDelete = { vm.deleteFaceAndVoice() },
                 onRecordAgain = if (vm.labConfigured && labUi.savedRecording) ({ vm.recordAgain() }) else null
             )
-            Phase.LAB_SETUP -> LabSetupFlow(labUi, vm.lab, still, onBack = { vm.closeLab() })
+            Phase.LAB_SETUP -> LabSetupFlow(labUi, vm.lab, still, onBack = { vm.closeLab() }, onLeave = onBack)
             Phase.LAB_CALL -> LabCallContent(
                 ui = labUi,
                 fui = ui.copy(timeline = labUi.timeline, muted = labUi.muted, speakerOn = labUi.speakerOn, cameraOn = labUi.cameraOn, captionsOn = labUi.captionsOn),
@@ -217,11 +229,12 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
 private fun granted(c: Context, p: String) = ContextCompat.checkSelfPermission(c, p) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-internal fun Centre(text: String, onBack: (() -> Unit)? = null, action: Pair<String, () -> Unit>? = null) {
+internal fun Centre(text: String, onBack: (() -> Unit)? = null, action: Pair<String, () -> Unit>? = null, second: Pair<String, () -> Unit>? = null) {
     Column(Modifier.fillMaxSize().padding(28.dp).padding(LocalBottomBarPadding.current), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(text, color = Premium.TextPrimary, fontFamily = LabNotes, fontSize = 16.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(16.dp))
         action?.let { (label, go) -> Button(onClick = go, colors = lamp()) { Text(label) } }
+        second?.let { (label, go) -> OutlinedButton(onClick = go) { Text(label, color = Premium.TextPrimary) } }
         onBack?.let { OutlinedButton(onClick = it) { Text("Back", color = Premium.TextPrimary) } }
     }
 }
