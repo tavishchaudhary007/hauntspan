@@ -500,6 +500,9 @@ class LabController(
         }
     }
 
+    /** Task 11: the lab's versions as read at call start (for the phone-cache lookup of a chip answer without a network call). */
+    @Volatile private var chipVersions: Map<String, String>? = null
+
     /** SP-8: today's greeting as stored: its text, its sentences and the clip of each. */
     private class CachedGreeting(val text: String, val sentences: List<String>, val clips: List<ByteArray>)
 
@@ -507,6 +510,7 @@ class LabController(
     private fun cachedGreeting(tl: Timeline, look: TimelineLook): CachedGreeting? = runCatching {
         val hash = cacheSync.recordingHash() ?: return null
         val versions = lab.versions() ?: return null
+        chipVersions = versions
         val chron = chronological() ?: return null
         val habit = registry()?.steps()?.firstOrNull()?.habit?.label
         val g = GreetingLine.job(tl, look.looksAge, chron, habit)
@@ -514,8 +518,20 @@ class LabController(
         CachedGreeting(g.text, g.sentences, files.map { it.readBytes() })
     }.getOrNull()
 
+    /** Task 11: the answer to chip [question] stored on the phone (rendered ahead by the lab), or null. Uses the versions read at call start. */
+    private fun cachedChip(tl: Timeline, look: TimelineLook, question: String): CachedGreeting? = runCatching {
+        val versions = chipVersions ?: return null
+        val hash = cacheSync.recordingHash() ?: return null
+        val chron = chronological() ?: return null
+        val age = LabCache.exactAge(look.looksAge, chron)
+        val a = LabCache(cacheSync.root, hash).chip(tl.id, LabCache.bucket(age), age, question, versions) ?: return null
+        val sentences = LabSentences.split(a.text).take(4)
+        if (sentences.size != a.files.size) return null
+        CachedGreeting(a.text, sentences, a.files.map { it.readBytes() })
+    }.getOrNull()
+
     /** Plays the cached greeting as the call's first answer (the chip path: clips in the session cache, then play now). */
-    private suspend fun playGreeting(g: CachedGreeting, tl: Timeline, sid: String) {
+    private suspend fun playGreeting(g: CachedGreeting, tl: Timeline, sid: String, question: String? = null) {
         val plan = planners[tl] ?: return
         val files = withContext(Dispatchers.IO) {
             g.sentences.zip(g.clips).map { (text, bytes) ->
@@ -525,9 +541,10 @@ class LabController(
                 }
             }
         }
+        if (question != null) caption(true, question)
         caption(false, g.text)
         plan.playNow(files.map { it.path })?.let { players[tl]?.show(it) }
-        LabLog.i("greeting", "playing the cached greeting (${files.size} clips)")
+        LabLog.i(if (question == null) "greeting" else "chip", "playing the cached ${if (question == null) "greeting" else "chip answer"} (${files.size} clips)")
     }
 
     private val SPEECH_WINDOW_MS = 20_000L
@@ -788,6 +805,12 @@ class LabController(
     fun chip(text: String) {
         val plan = planner ?: return; val sid = labSession ?: return
         val r = result(); val reg = registry(); val look = looks()[_ui.value.timeline]
+        // Task 11: an answer rendered ahead by the lab (from Gemini's text) is played first; nothing stored -> the paths below, as before.
+        if (look != null) cachedChip(_ui.value.timeline, look, text)?.let { g ->
+            bumpTurn("chip")
+            scope.launch { playGreeting(g, _ui.value.timeline, sid, text) }
+            return
+        }
         if (r != null && reg != null && look != null) {
             val sentences = LabSentences.split(OfflineLines.line(text, look, r, reg))
             val files = sentences.map { cache.get(ClipKey.of(sid, _ui.value.timeline.id, it)) }

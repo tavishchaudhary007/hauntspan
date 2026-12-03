@@ -56,7 +56,7 @@ class LabCacheWorker @AssistedInject constructor(
         val habit = runCatching { today.registry.steps().firstOrNull()?.habit?.label }.getOrNull()
         val greetings = if (versions["filler_clip"] == null) emptyList() else GreetingLine.jobs(today.looks, habit, today.chronological)
             .filter { cache.greetingMissing(it.timeline.id, it.bucket, it.age, it.hash, it.sentences.size, versions).isNotEmpty() }
-        if (!plan.needsBuild && !fillers.needsBuild && greetings.isEmpty()) return Result.success()
+        if (!plan.needsBuild && !fillers.needsBuild && greetings.isEmpty() && !chipsMissing(cache, versions, ages.mapValues { (_, a) -> maxOf(a, chron) })) return Result.success()
         LabLog.i("cache", "background build for buckets $buckets, ${plan.missing.size} items, ${fillers.missing.size} filler clips and ${greetings.size} greetings to build")
         val up = LabUpload(saved.photo, saved.video, saved.consent, ages, chron, declining)
         val sid = runCatching { sync.open(up) }.getOrElse { e ->
@@ -71,6 +71,8 @@ class LabCacheWorker @AssistedInject constructor(
                 if (built?.status?.done == true) {
                     sync.storeBuilt(built.items)
                     renderGreetings(lab, sid, cache, versions, greetings)
+                    val step = runCatching { today.registry.steps().firstOrNull() }.getOrNull()
+                    renderChips(lab, sid, cache, versions, ages.mapValues { (_, a) -> maxOf(a, chron) }, chron, step?.habit?.label, step?.habit?.stepText, step?.yearsSaved)
                     return Result.success()
                 }
                 delay(5000)
@@ -113,6 +115,53 @@ class LabCacheWorker @AssistedInject constructor(
         cache.evictOldFillers(todo.associate { it.timeline.id to it.age })      // only today's clips of a future stay
         cache.evict()
     }
+
+    /**
+     * Task 11: the answers to the first three chips of each future, written by Gemini (the Worker's /script) and rendered by the lab
+     * ahead of the call. Built only while the lab is reachable (this runs inside the build session); a refused or failed script
+     * (rate limit, no network) skips that chip silently and the on-device line is used at the tap, as before. Kept only when every
+     * sentence came back lip-synced and downloaded.
+     */
+    private suspend fun renderChips(lab: LabClient, sid: String, cache: LabCache, versions: Map<String, String>, ages: Map<String, Double>,
+                                    chron: Double, habit: String?, step: String?, yearsSaved: Double?) {
+        val clipVersion = versions["filler_clip"] ?: return
+        val device = LabDevice.id(applicationContext)
+        for ((tl, age) in ages) {
+            val bucket = LabCache.bucket(age)
+            val todo = ChipPlan.QUESTIONS.filter { !cache.chipStored(tl, bucket, age, it, versions) }
+            if (todo.isEmpty()) continue
+            val texts = LinkedHashMap<String, String>()
+            for (q in todo) {
+                val text = lab.script(ChipPlan.request(device, tl, age, q, chron, habit, step, yearsSaved)) ?: continue
+                texts[q] = text
+            }
+            if (texts.isEmpty()) { LabLog.i("chip", "$tl: no script (skipped silently)"); continue }
+            val items = texts.entries.mapIndexed { i, (_, t) -> "chip_$i" to LabSentences.split(t).take(4) }.toMap()
+            val job = runCatching { lab.prerender(sid, tl, items) }.getOrNull() ?: continue
+            var st: LabClient.Prerendered? = null
+            var polls = 0
+            while (polls++ < GREETING_POLLS) {
+                delay(5000)
+                st = runCatching { lab.prerenderStatusFull(job) }.getOrNull()
+                if (st?.done == true) break
+            }
+            val done = st?.takeIf { it.done } ?: run { LabLog.i("chip", "$tl: timed out, not cached"); null } ?: continue
+            texts.entries.forEachIndexed { i, (q, t) ->
+                val urls = done.items["chip_$i"].orEmpty(); val ok = done.synced["chip_$i"].orEmpty()
+                val want = items.getValue("chip_$i").size
+                if (urls.size != want || ok.size != want || !ok.all { it }) { LabLog.i("chip", "$tl: chip $i not cached, a clip is missing or not lip-synced"); return@forEachIndexed }
+                val clips = urls.map { u -> runCatching { lab.download(u) }.getOrNull() }
+                if (clips.any { it == null }) { LabLog.i("chip", "$tl: chip $i not cached, a download failed"); return@forEachIndexed }
+                cache.storeChip(tl, bucket, age, q, t, clips.map { it!! }, clipVersion)
+                LabLog.i("chip", "$tl: chip $i stored (${clips.size} clips, ${clips.sumOf { it!!.size } / 1024} KB)")
+            }
+        }
+        cache.evictOldFillers(ages)
+        cache.evict()
+    }
+
+    private fun chipsMissing(cache: LabCache, versions: Map<String, String>, ages: Map<String, Double>): Boolean =
+        versions["filler_clip"] != null && ages.any { (tl, age) -> ChipPlan.QUESTIONS.any { !cache.chipStored(tl, LabCache.bucket(age), age, it, versions) } }
 
     companion object {
         private const val GREETING_POLLS = 120          // 10 min per future

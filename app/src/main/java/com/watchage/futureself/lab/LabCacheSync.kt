@@ -124,6 +124,6 @@ class LabCacheSync(private val context: Context, private val lab: LabClient) {
         private val LAST_AGES = stringPreferencesKey("future_lab_last_ages")
 
         /** Delete my face and voice, and Record again (PC-9). */
-        fun wipe(context: Context) = LabCache.wipeAll(File(context.noBackupFilesDir, "future_lab_cache"))
+        fun wipe(context: Context) { LabCache.wipeAll(File(context.noBackupFilesDir, "future_lab_cache")); LabDevice.wipe(context) }
     }
 }

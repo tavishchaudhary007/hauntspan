@@ -126,6 +126,38 @@ class LabCache(private val root: File, val recording: String, private val clock:
         return (0 until sentences).map { greetKey(timeline, bucket, textHash, it, age) }.filter { !isOk(m, it, versions) }
     }
 
+    /**
+     * Task 11: the stored answer to chip [question] at this exact looks age, or null. The text item names the line (its hash) and its
+     * sentence count; every clip of that line must be stored for this age with the current versions, and the face, idle clip and voice
+     * must be the ones stored. Returns the text and the clip files in order. Null: the call uses the existing live paths.
+     */
+    fun chip(timeline: String, bucket: Int, age: Double, question: String, versions: Map<String, String>): ChipAnswer? {
+        val base = plan(mapOf(timeline to bucket), versions)
+        if (VOICE_CONDS in base.missing || key(timeline, bucket, "face") in base.missing || key(timeline, bucket, "idle") in base.missing) return null
+        val m = manifest()
+        val tk = chipTextKey(timeline, bucket, question, age)
+        if (!isOk(m, tk, versions)) return null
+        val meta = runCatching { gson.fromJson(file(tk).readText(), ChipText::class.java) }.getOrNull() ?: return null
+        if (meta.n !in 1..4 || meta.hash.length != 8 || meta.text.isBlank()) return null
+        val keys = (0 until meta.n).map { chipKey(timeline, bucket, meta.hash, it, age) }
+        if (!keys.all { isOk(m, it, versions) }) return null
+        return ChipAnswer(meta.text, keys.map { file(it) }, keys + tk)
+    }
+
+    /** True when the chip answer of [question] is stored (so the background job does not render it again). */
+    fun chipStored(timeline: String, bucket: Int, age: Double, question: String, versions: Map<String, String>): Boolean =
+        chip(timeline, bucket, age, question, versions) != null
+
+    /** Stores the rendered clips of one chip answer: the clips first, the text item last (so a half-stored answer is never played). */
+    fun storeChip(timeline: String, bucket: Int, age: Double, question: String, text: String, clips: List<ByteArray>, version: String) {
+        val hash = LabCache.textHash(text)
+        clips.forEachIndexed { i, b -> store(chipKey(timeline, bucket, hash, i, age), b, version) }
+        store(chipTextKey(timeline, bucket, question, age), gson.toJson(ChipText(text, hash, clips.size)).toByteArray(), version)
+    }
+
+    data class ChipText(val text: String, val hash: String, val n: Int)
+    data class ChipAnswer(val text: String, val files: List<File>, val keys: List<String>)
+
     /** Stores [bytes] as built by the lab with [version], atomically; later loads give the same bytes. */
     fun store(key: String, bytes: ByteArray, version: String): File {
         val f = file(key)
@@ -143,7 +175,10 @@ class LabCache(private val root: File, val recording: String, private val clock:
                 // the silent nod is made from the bucket's idle clip alone, so a new voice or take leaves it as it is; the greeting uses
                 // the voice, face and idle clip but no raw take, so a new take leaves it as it is
                 !(k.endsWith("/filler_nod") && (key == VOICE_CONDS || kindOf(key) == "filler_take")) &&
-                !("/greet_" in k && kindOf(key) == "filler_take")
+                !("/greet_" in k && kindOf(key) == "filler_take") &&
+                // a chip answer is voice + face + idle only (no raw take); a thinking clip is the bucket's face and idle only
+                !(("/chip" in k) && kindOf(key) == "filler_take") &&
+                !("/think_" in k && (key == VOICE_CONDS || kindOf(key) == "filler_take"))
         }
         dependent.forEach { File(dir, m0.items.getValue(it).file).delete() }
         val m = m0.copy(items = m0.items - dependent.toSet())
@@ -195,7 +230,7 @@ class LabCache(private val root: File, val recording: String, private val clock:
         val TIMELINES = listOf("as_is", "fixed")
         /** The fillers that have a voice (the silent nod needs no take). */
         val TAKE_FILLERS = listOf("filler_remember", "filler_sigh", "filler_ah")
-        private val KEY = Regex("^(as_is|fixed)/(\\d{2,3})/(face|idle|take_filler_[a-z]{1,16}|filler_(?:remember|sigh|ah)@\\d{2,3}\\.\\d|filler_nod|greet_[0-9a-f]{8}_\\d@\\d{2,3}\\.\\d)$")
+        private val KEY = Regex("^(as_is|fixed)/(\\d{2,3})/(face|idle|take_filler_[a-z]{1,16}|filler_(?:remember|sigh|ah)@\\d{2,3}\\.\\d|filler_nod|greet_[0-9a-f]{8}_\\d@\\d{2,3}\\.\\d|chip_[0-9a-f]{8}_\\d@\\d{2,3}\\.\\d|chiptext_[0-9a-f]{8}@\\d{2,3}\\.\\d|think_\\d)$")
 
         /** PC-4: the looks age rounded down to an even number (81 -> 80, 82 -> 82). */
         fun bucket(looksAge: Double): Int = (Math.floor(looksAge / 2.0) * 2.0).toInt()
@@ -218,7 +253,7 @@ class LabCache(private val root: File, val recording: String, private val clock:
             key == VOICE_CONDS -> "voice_conds"
             key.endsWith("/face") -> "face"
             key.endsWith("/idle") -> "idle"
-            "/filler_" in key || "/greet_" in key -> "filler_clip"
+            "/filler_" in key || "/greet_" in key || "/chip" in key || "/think_" in key -> "filler_clip"
             else -> "filler_take"
         }
 
@@ -227,6 +262,18 @@ class LabCache(private val root: File, val recording: String, private val clock:
          * is reused only for the same age, the same line and the same versions.
          */
         fun greetKey(timeline: String, bucket: Int, textHash: String, i: Int, age: Double) = key(timeline, bucket, "greet_${textHash}_$i@${age1(age)}")
+
+        /** Task 11: sentence [i] of a chip answer, keyed to the exact looks age and to the answer text's hash. */
+        fun chipKey(timeline: String, bucket: Int, textHash: String, i: Int, age: Double) = key(timeline, bucket, "chip_${textHash}_$i@${age1(age)}")
+
+        /** Task 11: the item that says which text (hash) and how many sentences answer [question] at this age. */
+        fun chipTextKey(timeline: String, bucket: Int, question: String, age: Double) = key(timeline, bucket, "chiptext_${textHash(question)}@${age1(age)}")
+
+        /** Task 11: a silent thinking clip of the bucket (face and idle only, so it carries no age). */
+        fun thinkKey(timeline: String, bucket: Int, n: Int) = key(timeline, bucket, "think_$n")
+
+        /** A short stable id of a text. */
+        fun textHash(text: String): String = sha256(text.trim().toByteArray()).take(8)
 
         /** The looks age the lab renders with: the app's value clamped like the setup upload, never below the real age. */
         fun exactAge(looksAge: Double, chronological: Double): Double = maxOf(looksAge.coerceIn(10.0, 110.0), chronological.coerceIn(10.0, 110.0))
@@ -241,7 +288,9 @@ class LabCache(private val root: File, val recording: String, private val clock:
                 return if (part == "filler_nod") "fillers/${tl}_b${b}_filler_nod.mp4"
                 else "fillers/${tl}_${part.substringAfter('@')}_${part.substringBefore('@')}.mp4"
             }
-            if (part.startsWith("greet_")) return "fillers/${tl}_${part.substringAfter('@')}_${part.substringBefore('@')}.mp4"
+            if (part.startsWith("greet_") || part.startsWith("chip_")) return "fillers/${tl}_${part.substringAfter('@')}_${part.substringBefore('@')}.mp4"
+            if (part.startsWith("chiptext_")) return "fillers/${tl}_${part.substringAfter('@')}_${part.substringBefore('@')}.json"
+            if (part.startsWith("think_")) return "fillers/${tl}_b${b}_$part.mp4"
             val ext = when (part) { "face" -> "png"; "idle" -> "mp4"; else -> "wav" }
             return "${tl}_${b}_$part.$ext"
         }

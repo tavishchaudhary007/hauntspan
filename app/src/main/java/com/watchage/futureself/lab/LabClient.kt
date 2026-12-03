@@ -40,7 +40,7 @@ data class SpokenLine(val index: Int, val text: String, val url: String?, val li
  * The lab, reached only through the Worker's /lab routes (FR-B.1): the phone sends its app token and never
  * sees the lab URL or lab token. No logging of anything sent or received.
  */
-class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR_URL.trim(), private val appToken: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim()) {
+class LabClient(base: OkHttpClient, private val workerUrl: String = BuildConfig.GHOST_DOCTOR_URL.trim(), private val appToken: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim()) {
     private val root: String? = runCatching {
         val u = URI(workerUrl)
         if (u.scheme != "https" || u.host.isNullOrBlank()) null else "https://${u.host}${if (u.port > 0) ":${u.port}" else ""}/lab"
@@ -119,6 +119,20 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
             readFallback(o)
             o.getAsJsonObject("versions")
                 ?.entrySet()?.associate { (k, v) -> k to v.asString }
+        }
+    }.getOrNull()
+
+    /**
+     * Task 11: one Gemini-written line for a chip question, from the Worker's `/script` route. Null on any failure (429 rate limit,
+     * 502, no network): the caller then skips this chip silently and the on-device lines are used as before.
+     */
+    fun script(body: com.google.gson.JsonObject): String? = runCatching {
+        body.addProperty("action", "script")
+        val url = workerUrl.takeIf { it.startsWith("https://") } ?: return null
+        val rq = Request.Builder().url(url).header(TOKEN_HEADER, appToken).post(bytesBody(body.toString().toByteArray(), "application/json; charset=utf-8")).build()
+        http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build().newCall(rq).execute().use { r ->
+            if (!r.isSuccessful) return null
+            JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject.get("text")?.asString?.trim()?.takeIf { it.isNotBlank() && it.length <= 400 }
         }
     }.getOrNull()
 
