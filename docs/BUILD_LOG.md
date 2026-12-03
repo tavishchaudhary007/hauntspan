@@ -668,3 +668,8 @@ No GPU on this PC, so these are built as flags that are all OFF by default, with
 - Room icons: mapping proposed in the spec, not added.
 - Watch-only dependencies: `androidx.wear.compose:compose-ui-tooling` 1.4.1 and the Compose preview tooling from the existing BOM (previews with @WearPreviewDevices and @WearPreviewFontScales).
 - Tests: `RoomTextTest` 4 pass. Wear debug APK built. Not run: no watch and no Wear emulator on this PC, so no screenshots.
+
+### 3 Dec 23:2x: Round 2 baseline from the user's Colab T4 (old lab code, before tasks 13-18)
+- Cell 7d baseline, 2 runs, idle lip sync on, avatar already prepared (no detect, parse or VAE encode rows): 19.2 s for an 80-frame line (3.2 s of voice) and 26.0 s for a 111-frame line. Per 100 frames: about 23-24 s.
+- Biggest rows (run 2): `mt.vae_decode` 9.3 s (36 %), tts 5.4 s (t3 3.8, s3gen 1.4), `comp.pack` 3.7 s, `mt.unet` 2.0 s, `comp.segment` 1.7 s, `mt.blend` 1.5 s, `comp.encode` 0.9 s. Peak VRAM 10.42 GB.
+- The four Round 2 checks failed with HTTP 400 because that Colab ran the 19:14 zip, which has no `vae`, `pack`, `matte` or `pipeline` checks. The zip was rebuilt at 23:26.
