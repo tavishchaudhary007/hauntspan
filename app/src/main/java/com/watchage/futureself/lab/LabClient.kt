@@ -428,6 +428,8 @@ object LabStore {
 
     /** "Delete my face and voice": the lab session, then every local clip and recording. */
     suspend fun deleteAll(context: Context, client: LabClient) {
+        // Spec future-self-background-preparation BP-12: the background job and its server work stop first.
+        com.watchage.futureself.lab.prepare.Prepare.cancelAndClear(context)
         session(context)?.let { client.delete(it) }
         client.deleteData()
         setSession(context, null)

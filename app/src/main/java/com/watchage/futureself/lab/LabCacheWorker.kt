@@ -34,6 +34,10 @@ class LabCacheWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // Spec future-self-background-preparation BP-4: it waits while a preparation is uploading, building or downloading.
+        if (com.watchage.futureself.lab.prepare.PrepareStore.read(applicationContext).phase.running) {
+            LabLog.i("cache", "background build skipped: a preparation is running"); return Result.success()
+        }
         // Spec modal-lab: the greeting and chips are rendered on the lab the user last called (Modal or Colab), so the next call on
         // that lab finds its opening line ready. The cache keys hold the model versions, so either lab's clips are reused only as built.
         val lab = if (LabDevice.lastLabModal(applicationContext))
@@ -172,6 +176,9 @@ class LabCacheWorker @AssistedInject constructor(
         private const val GREETING_POLLS = 120          // 10 min per future
         private const val NAME = "LabCacheWorker"
         private const val BUILD_POLLS = 180          // 15 min
+
+        /** BP-11: a cancelled preparation stops the queued cache build too. */
+        fun cancel(context: Context) { WorkManager.getInstance(context).cancelUniqueWork(NAME) }
 
         /** Queued after a successful sync; one at a time. */
         fun enqueue(context: Context) {
