@@ -30,10 +30,10 @@ One task at a time. Each: measure before and after (3 runs, median, cold and war
 
 - [x] 13. Prerender fault: `background_render` counts only real give-ways, waits against a 600 s deadline, logs the real reason. Test with a lock held 60 s.
 - [x] 14. (built, measurement needs Colab/Modal) Avatar prep at setup (SP-10): first future in setup, second after setup in the background, yield to calls, one retry, key and invalidation, cleared on close, expiry, deletion. Flag `avatar_prep`. Report the added setup seconds.
-- [ ] 15. VAE decode benchmark (SP-11): split decode and copy, try each option, adopt only measured wins, warm-up before calls.
-- [ ] 16. Matte cache and GPU pack (SP-12): side-by-side of cached and uncached mattes first; log which encoder runs.
-- [ ] 17. Frame queue instead of the intermediate video (SP-13). Flag `frame_queue`, old path kept.
-- [ ] 18. Overlap compositing with MuseTalk (SP-14), counted once with task 16; dropped under 10 % gain.
+- [~] 15. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) VAE decode benchmark (SP-11): split decode and copy, try each option, adopt only measured wins, warm-up before calls.
+- [~] 16. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) Matte cache and GPU pack (SP-12): side-by-side of cached and uncached mattes first; log which encoder runs.
+- [~] 17. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) Frame queue instead of the intermediate video (SP-13). Flag `frame_queue`, old path kept.
+- [~] 18. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) Overlap compositing with MuseTalk (SP-14), counted once with task 16; dropped under 10 % gain.
 - [ ] 19. Measure Gemini's first-sentence gap (log only); build SP-15 only if the median gap is over 1 s.
 - [ ] 20. 20 fps experiment (SP-16): after 14-18 are measured; side-by-side for the user; off by default.
 - [ ] 21. Lab zip, Modal redeploy note, per-stage table and billed-seconds comparison in BUILD_LOG, final commits.

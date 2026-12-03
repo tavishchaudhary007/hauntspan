@@ -412,7 +412,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             raise HTTPException(status_code=400, detail=f"bad batch size {e.args[0]}") from e
 
     # name -> (the models' method, whether it also takes the session's voice)
-    SELF_CHECKS = {"source_cache": ("check_source_cache", False), "fast_prep": ("check_fast_prep", False), "fp16": ("check_fp16", True)}
+    SELF_CHECKS = {"source_cache": ("check_source_cache", False), "fast_prep": ("check_fast_prep", False), "fp16": ("check_fp16", True),
+                   "vae": ("check_vae", False), "pack": ("check_pack", False), "matte": ("check_matte", True), "pipeline": ("check_pipeline", True)}
 
     @app.post("/selfcheck", dependencies=[Depends(auth)])
     def selfcheck(req: SelfCheckRequest) -> dict:
@@ -1017,6 +1018,20 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                         start = s.cursor.get(tl, 0.0)
                         s.cursor[tl] = (start + models.duration(wav)) % IDLE_LOOP_S
                     mark(progress, "lipsync", tag)
+                    if flags.get("frame_queue") and hasattr(models, "lipsync_pack"):
+                        # Tasks 17-18: no intermediate video; the frames go to the compositor in memory (overlapped when the flag is on).
+                        cancel = (progress or {}).get("cancel")
+
+                        def stop_check() -> None:
+                            if cancel is not None and cancel.is_set():
+                                raise SpeakCancelled()
+                        try:
+                            return gpu.submit(models.lipsync_pack, base, start, wav, out, stop_check).result()
+                        except SpeakCancelled:
+                            raise
+                        except Exception as e:     # noqa: BLE001 - the two-step path just below
+                            _note("frame-queue", e)
+                            print(f"[fallback] {tag} frame queue failed ({type(e).__name__}): video path instead", flush=True)
                     person = gpu.submit(models.lipsync, base, start, wav, s.path(f"lip_{key}.mp4")).result()
                     mark(progress, "composite", tag)
                     clip = gpu.submit(models.composite, person, wav, out).result()

@@ -207,6 +207,10 @@ class LipSyncer:
         key = self._akey(base)
         if key in self.avatars:
             return "cached"
+        try:
+            self.warm_vae()                      # task 15: autotuning before calls, never during one
+        except Exception as e:      # noqa: BLE001 - only a speed-up
+            print(f"[vae-fast] warm-up skipped: {type(e).__name__}", flush=True)
         frames = self._read(base)
         coords = self._coords(frames, self._boxes(frames))
         latents, masks, boxes = [], [], []
@@ -279,8 +283,61 @@ class LipSyncer:
         with timing.stage("mt.unet"):
             feat = self.pe(wb.to(self.device))
             pred = self.unet.model(lb.to(device=self.device, dtype=dtype), self.timesteps, encoder_hidden_states=feat).sample
+        if flags.get("vae_fast"):
+            try:
+                return self._vae_decode_split(pred)
+            except Exception as e:      # noqa: BLE001 - MuseTalk's own decode below
+                if not getattr(self, "_vae_fast_warned", False):
+                    self._vae_fast_warned = True
+                    print(f"[vae-fast] fell back to MuseTalk's decode: {type(e).__name__}: {str(e)[:120]}", flush=True)
         with timing.stage("mt.vae_decode"):
             return list(self.vae.decode_latents(pred.to(dtype=self.vae.vae.dtype)))
+
+    # ------------------------------------------------------------------ task 15: the VAE decode, split into decode and copy
+
+    def vae_opts(self) -> set:
+        """LAB_VAE_OPTS (a comma list of channels_last, cudnn, pinned), or the set a check put in self._vae_opts."""
+        import os
+        if getattr(self, "_vae_opts", None) is not None:
+            return self._vae_opts
+        return {x.strip() for x in os.environ.get("LAB_VAE_OPTS", "").split(",") if x.strip()}
+
+    def _vae_decode_split(self, pred) -> list:
+        """The same pictures as MuseTalk's VAE.decode_latents (scale, decode, to 0..1, to 8 bit, RGB to BGR), with the 8 bit conversion done on
+        the GPU so a quarter of the bytes are copied, and the decode and the copy timed apart (mt.vae_decode, mt.vae_copy).
+        Options: channels_last (the decoder's memory layout), cudnn (benchmark autotuning, warmed by warm_vae before calls),
+        pinned (copy through pinned memory)."""
+        torch = self.torch
+        v, opts = self.vae, self.vae_opts()
+        if "cudnn" in opts:
+            torch.backends.cudnn.benchmark = True
+        with timing.stage("mt.vae_decode"):
+            lat = (1.0 / v.scaling_factor) * pred.to(dtype=v.vae.dtype)
+            if "channels_last" in opts:
+                v.vae.to(memory_format=torch.channels_last)
+                lat = lat.contiguous(memory_format=torch.channels_last)
+            img = v.vae.decode(lat).sample
+            img = (img / 2 + 0.5).clamp(0, 1).float()
+            u8 = (img * 255).round().to(torch.uint8).permute(0, 2, 3, 1).flip(-1).contiguous()
+        with timing.stage("mt.vae_copy"):
+            if "pinned" in opts:
+                buf = torch.empty(u8.shape, dtype=torch.uint8, pin_memory=True)
+                buf.copy_(u8, non_blocking=True)
+                torch.cuda.current_stream().synchronize()
+                arr = buf.numpy()
+            else:
+                arr = u8.cpu().numpy()
+        return list(arr)
+
+    def warm_vae(self, batches=(8, 16)) -> None:
+        """Autotuning and first-use costs of the VAE decode paid before a call, on dummy latents of the real shape (4 x 32 x 32)."""
+        if not flags.get("vae_fast"):
+            return
+        torch = self.torch
+        dtype = self.unet.model.dtype
+        with torch.no_grad():
+            for n in batches:
+                self._vae_decode_split(torch.zeros((n, 4, 32, 32), device=self.device, dtype=dtype))
 
     def probe_batches(self, candidates=(64, 48, 32, 24, 16, 12, 8)) -> dict:
         """Picks the largest batch that fits for the UNet with its VAE decode, the VAE encode and the face parser: each is tried largest
@@ -326,23 +383,25 @@ class LipSyncer:
         info["free_vram_gb_before"] = round(free0 / 1e9, 2)
         return info
 
-    def lipsync(self, base: Path, start_s: float, audio: Path, out: Path) -> Path:
+    def _lip_frames(self, base: Path, start_s: float, audio: Path, check=None):
+        """Task 17: the lip-synced frames (BGR, in order) one by one, as MuseTalk blends them. [check] is called before each batch (it raises
+        to cancel). Used by lipsync() (writes a video) and by the frame queue (goes to the compositor in memory)."""
         av = self._avatar(base)
         n = len(av.frames)
         start = int(start_s * FPS) % n
         rot = lambda xs: xs[start:] + xs[:start]   # noqa: E731
         frames, coords, latents, masks, boxes = map(rot, (av.frames, av.coords, av.latents, av.masks, av.mask_boxes))
+        self.last_loop_index = start               # the idle-loop frame the first output frame sits on (the matte cache's key)
         dtype = self.unet.model.dtype
         with timing.stage("mt.whisper"):
             feats, length = self.audio.get_audio_feature(str(audio), weight_dtype=dtype)
             chunks = self.audio.get_whisper_chunk(feats, self.device, dtype, self.whisper, length, fps=FPS,
                                                   audio_padding_length_left=2, audio_padding_length_right=2)
-        h, w = frames[0].shape[:2]
-        silent = out.with_name(out.stem + "_v.mp4")
-        writer = cv2.VideoWriter(str(silent), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (w, h))
         idx = 0
         with self.torch.no_grad():
             for wb, lb in self.datagen(chunks, latents, self.batch):
+                if check is not None:
+                    check()
                 if self._shapes is None:                  # the real tensor shapes, kept for the batch probe (SP-4, task 5)
                     self._shapes = {"wb": tuple(wb.shape[1:]), "lb": tuple(lb.shape[1:])}
                 decoded = fast.run_halving(wb.shape[0], lambda a, b, wb=wb, lb=lb: self._unet_decode(wb[a:b], lb[a:b], dtype), self._oom)
@@ -351,9 +410,22 @@ class LipSyncer:
                         i = idx % n
                         x1, y1, x2, y2 = coords[i]
                         face = cv2.resize(res.astype(np.uint8), (x2 - x1, y2 - y1))
-                        writer.write(self.blend(frames[i].copy(), face, coords[i], masks[i], boxes[i]))
+                        out_frame = self.blend(frames[i].copy(), face, coords[i], masks[i], boxes[i])
                     timing.mark("first_frame")           # the first lip-synced frame exists
                     idx += 1
+                    yield out_frame
+
+    def lipsync(self, base: Path, start_s: float, audio: Path, out: Path) -> Path:
+        silent = out.with_name(out.stem + "_v.mp4")
+        writer = None
+        for frame in self._lip_frames(base, start_s, audio):
+            if writer is None:
+                h, w = frame.shape[:2]
+                writer = cv2.VideoWriter(str(silent), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (w, h))
+            with timing.stage("mt.write"):
+                writer.write(frame)
+        if writer is None:
+            raise RuntimeError("the lip sync made no frames")
         writer.release()
         with timing.stage("mt.mux"):
             # The compositor decodes this file and encodes the final clip, so the picture is not encoded a second time here
@@ -361,6 +433,3 @@ class LipSyncer:
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(silent), "-i", str(audio)] + encoders.mux_args(flags.get("mux_copy")) + [str(out)], check=True)
         silent.unlink(missing_ok=True)
         return out
-
-
-

@@ -17,6 +17,11 @@ _DEFAULTS: dict[str, tuple[str, bool]] = {
     "overlap": ("LAB_OVERLAP", True),              # next sentence's voice made while this one is in lip sync (user decision 3 Dec: on without a benchmark)
     "idle_lipsync": ("LAB_IDLE_LIPSYNC", True),    # lip sync over the generated idle loop, no new word-timed motion per sentence (user decision 3 Dec)
     "avatar_prep": ("LAB_AVATAR_PREP", True),      # task 14: both futures' lip-sync avatars (detect, parse, VAE) made after setup, not on the first line
+    "vae_fast": ("LAB_VAE_FAST", False),            # task 15: VAE decode split into decode and copy, with the options in LAB_VAE_OPTS (off until measured)
+    "matte_cache": ("LAB_MATTE_CACHE", False),      # task 16: the cut-out matte of each idle-loop frame made once, not per line (off until compared)
+    "gpu_pack": ("LAB_GPU_PACK", False),            # task 16: resize, blur and pack the frames on the GPU (off until compared)
+    "frame_queue": ("LAB_FRAME_QUEUE", False),      # task 17: lip-sync frames go to the compositor in memory, no intermediate video
+    "overlap_composite": ("LAB_OVERLAP_COMPOSITE", False),   # task 18: the compositor works on finished frames while MuseTalk makes the next batch
     "think_clips": ("LAB_THINK_CLIPS", True),      # a few silent "thinking" clips per future, played after the fillers while an answer renders
 }
 

@@ -46,13 +46,16 @@ class StageTimer:
             self.calls[name] = self.calls.get(name, 0) + 1
 
     @contextlib.contextmanager
-    def stage(self, name: str):
-        _wait()
+    def stage(self, name: str, sync: bool = True):
+        """[sync] False: no GPU wait at either end (a CPU stage running next to GPU work, where a device-wide wait would distort both)."""
+        if sync:
+            _wait()
         t = self.clock()
         try:
             yield
         finally:
-            _wait()
+            if sync:
+                _wait()
             self.add(name, self.clock() - t)
 
     def mark(self, name: str) -> None:
@@ -81,9 +84,9 @@ def active(timer: "StageTimer | None"):
         _current.reset(token)
 
 
-def stage(name: str):
+def stage(name: str, sync: bool = True):
     t = _current.get()
-    return t.stage(name) if t is not None else contextlib.nullcontext()
+    return t.stage(name, sync) if t is not None else contextlib.nullcontext()
 
 
 def mark(name: str) -> None:

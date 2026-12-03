@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 import cv2
@@ -17,6 +18,7 @@ import numpy as np
 
 import encoders
 import flags
+import framepipe
 import timing
 
 W, H = 720, 1280
@@ -77,13 +79,56 @@ def pack_frame(frame: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return np.concatenate([colour, matte_bgr], axis=1)
 
 
+GPU_PACK_BATCH = 25
+
+
+def _gauss_kernel(sigma: float = FEATHER_PX) -> np.ndarray:
+    """The kernel cv2.GaussianBlur((0, 0), sigma) uses on this float32 matte: size round(sigma * 4 * 2 + 1) made odd (25 for sigma 3; checked
+    against OpenCV in tests/test_frame_queue.py)."""
+    k = int(round(sigma * 4 * 2 + 1)) | 1
+    return cv2.getGaussianKernel(k, sigma, cv2.CV_32F).ravel()
+
+
+def pack_frames_gpu(frames: list, mattes: list, torch, device="cuda") -> list:
+    """Task 16: the same packed frames as pack_frame, for a batch, with the resize, the matte blur and the packing done on the GPU.
+    frames: BGR uint8 pictures of one size; mattes: float32 0..1 of the same size. Returns packed BGR uint8 frames (1440 x 1280).
+    The colour resize uses area averaging (OpenCV's INTER_AREA with whole-pixel weights); the matte resize is bilinear and the
+    blur is the same Gaussian with mirrored borders, so the result differs from pack_frame only by rounding at some edge pixels
+    (measured by the pack self-check)."""
+    import torch.nn.functional as F
+    n = len(frames)
+    h0, w0 = frames[0].shape[:2]
+    x, y, w, h = place((w0, h0))
+    with torch.no_grad():
+        f = torch.from_numpy(np.stack(frames)).to(device).permute(0, 3, 1, 2).float()
+        fr = F.interpolate(f, size=(h, w), mode="area").round().clamp(0, 255)
+        m = torch.from_numpy(np.stack([np.asarray(mm, np.float32) for mm in mattes]))[:, None].to(device)
+        m = F.interpolate(m, size=(h, w), mode="bilinear", align_corners=False)
+        k = torch.from_numpy(_gauss_kernel()).to(device)
+        r = k.numel() // 2
+        m = F.conv2d(F.pad(m, (r, r, 0, 0), mode="reflect"), k.view(1, 1, 1, -1))
+        m = F.conv2d(F.pad(m, (0, 0, r, r), mode="reflect"), k.view(1, 1, -1, 1)).clamp(0, 1)
+        colour = torch.zeros((n, 3, H, W), device=device)
+        matte = torch.zeros((n, 1, H, W), device=device)
+        x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, W), min(y + h, H)
+        colour[:, :, y0:y1, x0:x1] = fr[:, :, y0 - y:y1 - y, x0 - x:x1 - x]
+        matte[:, :, y0:y1, x0:x1] = m[:, :, y0 - y:y1 - y, x0 - x:x1 - x]
+        matte8 = (matte * 255).floor().repeat(1, 3, 1, 1)
+        packed = torch.cat([colour, matte8], dim=3).to(torch.uint8).permute(0, 2, 3, 1).contiguous().cpu().numpy()
+    return list(packed)
+
+
 class Compositor:
+    _local = threading.local()          # per thread: no GPU waits in the overlap thread
+    _mattes: dict = {}
+    _mattes_lock = threading.Lock()
     def __init__(self, segmenter_model: Path):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions
         from mediapipe.tasks.python.vision import ImageSegmenter, ImageSegmenterOptions, RunningMode
 
         self.mp = mp
+        self._mattes = {}                   # per compositor (the class attribute is only a default)
         self.encoder = encoders.Encoder(enabled=lambda: flags.get("nvenc"), cq=int(os.environ.get("LAB_NVENC_CQ", "21")))
         self.seg = ImageSegmenter.create_from_options(ImageSegmenterOptions(
             base_options=BaseOptions(model_asset_path=str(segmenter_model)),
@@ -91,7 +136,7 @@ class Compositor:
         ))
 
     def mask(self, bgr: np.ndarray) -> np.ndarray:
-        with timing.stage("comp.segment"):
+        with self._st("comp.segment"):
             img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
             res = self.seg.segment(img)
             return res.confidence_masks[0].numpy_view().astype(np.float32)
@@ -105,31 +150,136 @@ class Compositor:
                 ensure_audio(out, audio)
         return out
 
+    # ------------------------------------------------------------------ tasks 16-18: mattes cache, frames in memory, overlap
+
+    def _st(self, name: str):
+        """A stage; in the overlap thread no GPU wait (a device-wide wait there would stall on, and distort, the lip sync's work)."""
+        return timing.stage(name, sync=not getattr(self._local, "nosync", False))
+
+    def loop_mattes(self, base: Path) -> list:
+        """Task 16: the matte of every frame of the idle loop [base], made once (flag matte_cache) and kept as 8 bit (about 0.3 MB a
+        frame at the lab's picture size). Keyed by the file's path, time and size, like the avatars; dropped by forget_mattes."""
+        st = Path(base).stat()
+        key = f"{base}|{st.st_mtime_ns}|{st.st_size}"
+        with self._mattes_lock:
+            got = self._mattes.get(key)
+        if got is not None:
+            return got
+        cap = cv2.VideoCapture(str(base))
+        out = []
+        try:
+            while True:
+                ok, f = cap.read()
+                if not ok:
+                    break
+                out.append(np.round(self.mask(f) * 255).astype(np.uint8))
+        finally:
+            cap.release()
+        with self._mattes_lock:
+            self._mattes[key] = out
+        return out
+
+    def forget_mattes(self, root: str) -> int:
+        with self._mattes_lock:
+            gone = [k for k in self._mattes if k.startswith(str(root))]
+            for k in gone:
+                del self._mattes[k]
+        return len(gone)
+
+    def composite_frames(self, frames, audio: Path | None, out: Path, breath=None, overlap: bool = False, matte_of=None, check=None) -> Path:
+        """Tasks 17 and 18: the lip-synced [frames] (an iterator of BGR pictures, in order) straight into the packed-alpha encode, with no
+        intermediate video. [overlap]: the encode runs in its own thread while the next frames are made (bounded queue); never two lip
+        syncs. [matte_of](i): the cached matte (float32 0..1) of frame i, or None to segment the frame as before. [check]: raises to cancel.
+        With NVENC (which may need a second try with libx264) the frames are kept first, so nothing is lost on a retry."""
+        if self.encoder.current() == "h264_nvenc":
+            kept = []
+            for f in frames:
+                if check is not None:
+                    check()
+                kept.append(f)
+            self.encoder.run(lambda name, vargs: self._encode_frames(iter(kept), audio, out, breath, vargs, matte_of))
+        else:
+            self.encoder.used["libx264"] += 1
+            vargs = self.encoder.args("libx264")
+            if overlap:
+                framepipe.run_overlapped(frames, lambda it: self._encode_frames(it, audio, out, breath, vargs, matte_of, nosync=True), 8, check)
+            else:
+                framepipe.run_sequential(frames, lambda it: self._encode_frames(it, audio, out, breath, vargs, matte_of), check)
+        if audio is not None:
+            with timing.stage("comp.audio"):
+                ensure_audio(out, audio)
+        return out
+
     def _encode(self, person: Path, audio: Path | None, out: Path, breath, vargs: list) -> None:
         """One whole encode of [person] into [out] with the video arguments [vargs]; raises when ffmpeg fails, so the caller can retry."""
         cap = cv2.VideoCapture(str(person))
+
+        def frames():
+            while True:
+                with timing.stage("comp.read"):
+                    ok, f = cap.read()
+                if not ok:
+                    return
+                yield f
+
+        try:
+            self._encode_frames(frames(), audio, out, breath, vargs, None)
+        finally:
+            cap.release()
+
+    def _encode_frames(self, frames, audio: Path | None, out: Path, breath, vargs: list, matte_of, nosync: bool = False) -> None:
+        """The packed-alpha encode of an iterator of frames; the old per-frame code, with the optional cached matte and GPU pack."""
+        self._local.nosync = nosync
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{PACKED_W}x{PACKED_H}", "-r", str(FPS), "-i", "-"]
         if audio is not None:
             cmd += ["-i", str(audio), "-c:a", "aac", "-shortest"]
         cmd += vargs + [str(out)]
         enc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        use_gpu = flags.get("gpu_pack") and not nosync_gpu_off(self)
+        pending: list = []          # (frame, matte) waiting for a GPU batch
+
+        def write(packed: np.ndarray) -> None:
+            with self._st("comp.encode"):
+                enc.stdin.write(packed.tobytes())
+
+        def flush() -> None:
+            if not pending:
+                return
+            fs, ms = zip(*pending)
+            pending.clear()
+            try:
+                with self._st("comp.pack"):
+                    done = pack_frames_gpu(list(fs), list(ms), self._torch())
+            except Exception as e:      # noqa: BLE001 - the CPU pack below, for this batch
+                if not getattr(self, "_gpu_pack_warned", False):
+                    self._gpu_pack_warned = True
+                    print(f"[gpu-pack] fell back to the CPU pack: {type(e).__name__}: {str(e)[:120]}", flush=True)
+                with self._st("comp.pack"):
+                    done = [pack_frame(f, m) for f, m in zip(fs, ms)]
+            for p in done:
+                write(p)
+
         try:
             i = 0
-            while True:
-                with timing.stage("comp.read"):
-                    ok, f = cap.read()
-                if not ok:
-                    break
-                m = self.mask(f)
-                with timing.stage("comp.pack"):
+            for f in frames:
+                cached = matte_of(i) if matte_of is not None else None
+                m = cached if cached is not None else self.mask(f)
+                with self._st("comp.pack"):
                     if breath is not None and len(breath):
                         b = float(breath[min(i, len(breath) - 1)])
                         f, m = stretch_bottom(f, b), stretch_bottom(m, b)
-                    packed = pack_frame(f, m).tobytes()
-                with timing.stage("comp.encode"):
-                    enc.stdin.write(packed)
+                    if use_gpu:
+                        pending.append((f, m))
+                        packed = None
+                    else:
+                        packed = pack_frame(f, m)
+                if packed is not None:
+                    write(packed)
+                elif len(pending) >= GPU_PACK_BATCH:
+                    flush()
                 i += 1
-            with timing.stage("comp.encode"):
+            flush()
+            with self._st("comp.encode"):
                 enc.stdin.close()
                 err = enc.stderr.read().decode(errors="replace") if enc.stderr is not None else ""
                 code = enc.wait()
@@ -140,7 +290,21 @@ class Compositor:
             enc.kill()
             raise
         finally:
-            cap.release()
+            self._local.nosync = False
+
+    @staticmethod
+    def _torch():
+        import torch
+        return torch
+
+
+def nosync_gpu_off(comp) -> bool:
+    """The GPU pack needs CUDA; without it (a PC, a CPU runtime) the flag is ignored."""
+    try:
+        import torch
+        return not torch.cuda.is_available()
+    except Exception:      # noqa: BLE001
+        return True
 
 
 def has_audio(video: Path) -> bool:

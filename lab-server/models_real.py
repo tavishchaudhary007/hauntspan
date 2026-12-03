@@ -82,10 +82,63 @@ class RealModels:
 
     def prepare_avatar(self, base, should_yield=None):
         """Task 14: the lip-sync avatar of an idle loop, made ahead of the first line."""
-        return self.lips.prepare_avatar(base, should_yield)
+        res = self.lips.prepare_avatar(base, should_yield)
+        if res in ("ready", "cached"):
+            import flags
+            if flags.get("matte_cache"):
+                try:
+                    self.comp.loop_mattes(base)          # task 16: the cut-out mattes of the loop, once, before calls (CPU, about 3 s)
+                except Exception as e:      # noqa: BLE001 - made on the first line instead
+                    print(f"[matte-cache] prep skipped: {type(e).__name__}", flush=True)
+        return res
 
     def forget_avatars(self, root):
+        self.comp.forget_mattes(root)
         return self.lips.forget_avatars(root)
+
+    def lipsync_pack(self, base, start_s, audio, out, check=None):
+        """Tasks 16-18: one sentence from the idle loop [base] to the packed clip [out]. With the frame_queue flag the lip-synced frames go
+        to the compositor in memory (no intermediate video), overlapped with MuseTalk when overlap_composite is on, with the cached
+        matte of each loop frame when matte_cache is on. Without it: lipsync(), then composite(), as before. [check] raises to cancel."""
+        import flags
+        if not flags.get("frame_queue"):
+            person = self.lipsync(base, start_s, audio, out.with_name(out.stem + "_p.mp4"))
+            try:
+                return self.composite(person, audio, out)
+            finally:
+                person.unlink(missing_ok=True)
+        matte_of = None
+        if flags.get("matte_cache"):
+            try:
+                mattes = self.comp.loop_mattes(base)
+                n = len(self.lips._avatar(base).frames)
+                if len(mattes) == n:
+                    first = int(start_s * 25) % n
+                    matte_of = lambda i: mattes[(first + i) % n].astype("float32") / 255.0      # noqa: E731
+            except Exception as e:      # noqa: BLE001 - segmented per frame as before
+                print(f"[matte-cache] not used: {type(e).__name__}: {str(e)[:100]}", flush=True)
+        frames = self.lips._lip_frames(base, start_s, audio, check)
+        return self.comp.composite_frames(frames, audio, out, None, overlap=flags.get("overlap_composite"), matte_of=matte_of, check=check)
+
+    def check_vae(self, face, track, workdir):
+        """Task 15 self-check: the VAE decode variants, seconds, peak VRAM and picture differences."""
+        import speedchecks
+        return speedchecks.check_vae(self.lips)
+
+    def check_pack(self, face, track, workdir):
+        """Task 16 self-check: the CPU and the GPU pack of the same frames."""
+        import speedchecks
+        return speedchecks.check_pack(self, face, track, workdir)
+
+    def check_matte(self, face, track, workdir, voice):
+        """Task 16 self-check: cached against fresh mattes on a lip-synced sentence, with side-by-side pictures."""
+        import speedchecks
+        return speedchecks.check_matte(self, face, track, workdir, voice)
+
+    def check_pipeline(self, face, track, workdir, voice):
+        """Tasks 16-18 self-check: one sentence through each pipeline config, seconds, VRAM, RAM and picture differences."""
+        import speedchecks
+        return speedchecks.check_pipeline(self, face, track, workdir, voice)
 
     def lipsync(self, base, start_s, audio, out):
         return self.lips.lipsync(base, start_s, audio, out)
