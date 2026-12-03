@@ -150,8 +150,8 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
                 else CalmLoop(if (ui.cached) "Waking them up\u2026" else "Ageing your face\u2026", null, still)
             Phase.END_CARD -> EndCardContent(
                 looks = ui.looks,
-                faceA = { GlFace(if (ui.looks[Timeline.AS_IS] != null) vm.revealRenderer else null, Modifier.fillMaxSize()) },
-                faceB = { GlFace(vm.otherRenderer, Modifier.fillMaxSize()) },
+                faceA = { EndFace(vm, ui.endedLab, Timeline.AS_IS, ui.looks[Timeline.AS_IS], if (ui.looks[Timeline.AS_IS] != null) vm.revealRenderer else null) },
+                faceB = { EndFace(vm, ui.endedLab, Timeline.FIXED, ui.looks[Timeline.FIXED], vm.otherRenderer) },
                 action = vm.endAction(),
                 reminderSet = ui.reminderSet,
                 onRemind = vm.endAction()?.let { text -> {
@@ -714,3 +714,17 @@ private fun PreviewFrame(content: @Composable BoxScope.() -> Unit) = Box(Modifie
 }
 
 
+
+/** End-card face. A lab (Modal or Colab) call first shows the on-device face, then fades to the real lab-aged face once it has loaded from the phone cache. */
+@Composable
+private fun EndFace(vm: FutureSelfViewModel, lab: Boolean, tl: Timeline, look: TimelineLook?, renderer: AgingRenderer?) {
+    val real by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, lab, tl, look) {
+        value = if (lab && look != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.lab.realFace(tl, look) } else null
+    }
+    Box(Modifier.fillMaxSize()) {
+        GlFace(renderer, Modifier.fillMaxSize())
+        androidx.compose.animation.AnimatedVisibility(real != null, enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(400))) {
+            real?.let { androidx.compose.foundation.Image(it.asImageBitmap(), contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        }
+    }
+}

@@ -572,6 +572,15 @@ class LabController(
     /** Task 11: the lab's versions as read at call start (for the phone-cache lookup of a chip answer without a network call). */
     @Volatile private var chipVersions: Map<String, String>? = null
 
+    /** The real (lab-aged) face of [tl] at its exact looks age, from the phone cache; null when not stored. For the end card (3 Dec). */
+    fun realFace(tl: Timeline, look: TimelineLook): Bitmap? = runCatching {
+        val hash = cacheSync.recordingHash() ?: return null
+        val chron = chronological() ?: return null
+        val bucket = LabCache.bucket(LabCache.exactAge(look.looksAge, chron))
+        val bytes = LabCache(cacheSync.root, hash).load(LabCache.key(tl.id, bucket, "face")) ?: return null
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+
     /** SP-8: today's greeting as stored: its text, its sentences and the clip of each. */
     private class CachedGreeting(val text: String, val sentences: List<String>, val clips: List<ByteArray>)
 

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Box
@@ -421,6 +422,7 @@ internal fun EndCardContent(
 ) {
     val a = looks[Timeline.AS_IS]; val b = looks[Timeline.FIXED]
     Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("The line goes quiet.", color = Color.White, fontFamily = MonsterDisplay, fontSize = 26.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -440,9 +442,9 @@ internal fun EndCardContent(
                 Text(if (reminderSet) "Reminder set for tonight" else "Remind me", color = Premium.Void, fontSize = 15.sp)
             }
         }
-        Spacer(Modifier.weight(1f))
+        }
         Text("An illustration, not a diagnosis.", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
-        androidx.compose.material3.OutlinedButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close", color = Premium.TextPrimary, fontSize = 15.sp) }
+        androidx.compose.material3.OutlinedButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))) { Text("Close", color = Color.White, fontSize = 15.sp) }
     }
 }
 
