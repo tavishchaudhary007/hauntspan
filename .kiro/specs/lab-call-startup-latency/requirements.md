@@ -62,3 +62,19 @@ No face or voice data goes to a new cloud store or Volume without the user's sep
 | Cold start | about 3 min | Memory snapshots (separate plan, spec modal-lab-snapshots) | to be measured |
 | No cached greeting | full render | Check why none was cached that day | first reply plays at once |
 | Gemini talking with no user speech | GPU wasted on cut-ins | Check the mic and the prompt; do not answer non-speech | fewer renders |
+
+## Approval conditions (user, 4 Dec)
+- Order: 1 cancel bug, 2 Gemini 27 s, 3 unsolicited replies, 4 greeting, 5 restore assets, 6 snapshots, 7 background preparation and
+  capsule, 8 second future, 9 voice clarity, 10 tasks 19 and 21 (adjusted only to avoid two tasks editing the same files).
+- Gemini: the short prompt without tools is a diagnostic only; tools, memory, persona and safety instructions stay. Early Gemini
+  start only after the user asked for a call.
+- Unsolicited replies: never drop a turn only because our meter or the transcription saw no words; a real question must be answered.
+  The opening greeting and suggested-question chips stay. Stop unintended turns from starting GPU renders.
+- Restore: lip-sync loops and think clips on the phone are approved. Avatar features: show the exact data, format, size, retention
+  and security design first. No cloud storage of personal features. 400 MB cap, exact looksAge, model versions, full deletion. Restore
+  only when faster and cheaper than rebuilding. Split the 19 s upload into network, Worker relay, server work and waiting; no
+  recording-quality loss.
+- Greeting: find why the background job did not run; reuse a valid greeting at once; a missing one is made in spare preparation time,
+  never delaying readiness; its GPU time counted in the cost report.
+- Snapshots: a separate test deployment, models only, normal loading kept, measured before production; idle window stays 10 min.
+- Voice: samples A-D plus fp16 and fp32; nothing changes until the user has listened. Voice identity and exact looksAge kept.

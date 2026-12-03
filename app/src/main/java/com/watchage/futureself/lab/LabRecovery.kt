@@ -103,10 +103,22 @@ class SpeakInFlight {
         if (this.turn != turn) false else { this.call = call; this.req = req; true }
     }
 
-    /** Takes what is in flight and clears it; null when nothing was. */
-    fun take(): Pair<okhttp3.Call?, String?>? = synchronized(lock) {
+    /**
+     * Takes what is in flight and clears it; null when nothing was. Fix 4 Dec (spec lab-call-startup-latency P3): the turn is
+     * remembered as cancelled on purpose, with [why] (a cut-in, a barge-in, a hang-up, a switch), so its failing stream is not
+     * counted as a network failure, not retried and never sends the call on-device.
+     */
+    fun take(why: String = "cancelled"): Pair<okhttp3.Call?, String?>? = synchronized(lock) {
+        if (turn != 0) { cancelled[turn] = why; while (cancelled.size > KEEP) cancelled.remove(cancelled.keys.first()) }
         if (turn == 0 && call == null && req == null) null else (call to req).also { call = null; req = null; turn = 0 }
     }
+
+    /** Why [turn] was cancelled on purpose, or null when it was not. */
+    fun cancelledWhy(turn: Int): String? = synchronized(lock) { cancelled[turn] }
+
+    private val cancelled = LinkedHashMap<Int, String>()
+
+    private companion object { const val KEEP = 16 }
 
     /** [turn] ended (however it ended); a newer turn's request is left alone. */
     fun finish(turn: Int) = synchronized(lock) { if (this.turn == turn) { call = null; req = null; this.turn = 0 } }

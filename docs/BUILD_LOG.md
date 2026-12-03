@@ -765,3 +765,9 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 
 ### 4 Dec: why the Modal call showed only "Lighting a candle..."
 - That screen is `Phase.LOADING`: the app is waiting for the Modal lab to answer at all (container start plus model load, up to 6 min, `MODAL_WAIT_MS`), or for its session to report. During a cold start the lab cannot report progress, so the screen has no bar. The progress bar appears once the lab answers and the setup or build runs.
+
+### 4 Dec: a cancelled reply is not a network failure (spec lab-call-startup-latency P3)
+- Seen (phone log, Modal, 01:31:13): Gemini turn 8 cut in on request t5-dee2. The reset stream was classified NETWORK, retried, cancelled again (`IOException Canceled`) and the call went on-device ("lab unavailable").
+- Cause (code): `answer()` only treated a failure as "not a failure" when the turn number had already moved on; a cut-in cancels the request before the newer reply gets its turn number.
+- Fix: `SpeakInFlight.take(why)` remembers each turn cancelled on purpose with its reason (cut-in, barge-in, hang-up, switch, chip). The speak loop checks it first: the request ends quietly (no retry, no failure count, no notice, no on-device fallback), and any line of that request that still arrives is neither downloaded nor played. Real timeouts, server errors, network drops and session expiry are handled as before; the /speak pile-up fix is unchanged.
+- Tests: `LabCancelNotFailureTest` 6 new, `LabNoAnswerTest` 11 and `LabStuckFillerTest` 10 pass. Not checked on the phone yet.

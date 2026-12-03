@@ -1,6 +1,6 @@
 # Tasks (waiting for approval; one at a time)
 
-- [ ] 1. P3 fix: a cancelled request (cut-in, barge-in, hang-up, switch) is not a failure; tests.
+- [x] 1. P3 fix (4 Dec): a cancelled request (cut-in, barge-in, hang-up, switch) is not a failure; `LabCancelNotFailureTest` 6 pass.
 - [ ] 2. P1-a and P2-a timing and turn logs (log only); one phone call where the user speaks.
 - [ ] 3. P1-b debug split call (no tools, short prompt), then P1-c early Gemini open if the split shows it helps.
 - [ ] 4. P2-b: turns with no input transcription do not go to the lab.

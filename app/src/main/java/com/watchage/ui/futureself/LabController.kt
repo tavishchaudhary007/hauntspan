@@ -436,7 +436,7 @@ class LabController(
 
     /** Stops the request in flight: closes its connection and tells the lab (it stops between stages there). */
     private fun cancelInFlight(why: String) {
-        val (call, rid) = inflight.take() ?: return
+        val (call, rid) = inflight.take(why) ?: return
         val sid = labSession
         LabLog.i("speak", "cancel req=${rid ?: "?"}: $why")
         call?.cancel()
@@ -761,6 +761,8 @@ class LabController(
                     lab.speak(session, tl.id, sentences, rid, onCall = { c ->
                         if (!inflight.attach(myTurn, c, rid)) c.cancel()
                     }) { line ->
+                        // P3: a line of a request cancelled on purpose is never downloaded or played later.
+                        if (inflight.cancelledWhy(myTurn) != null) return@speak
                         if (line.error != null && line.url == null) throw SpeakStageException(line.error.substringBefore(':'), line.error.substringAfter(": "))
                         val u = line.url ?: return@speak
                         val t0 = SystemClock.elapsedRealtime()
@@ -785,6 +787,14 @@ class LabController(
                 }
                 // NA-1/NA-4: a request cancelled because a newer turn started is not a failure and is not retried.
                 if (got == 0 && myTurn != turn) { LabLog.i("turn", "req=$rid dropped: a newer turn replaced it"); clearWeakNotice(); return@launch }
+                // Fix 4 Dec (P3): a request cancelled on purpose (a cut-in, a barge-in, a hang-up, a switch) is not a failure either,
+                // even before the newer turn has its number: no retry, no failure count, no on-device fallback.
+                inflight.cancelledWhy(myTurn)?.let { why ->
+                    LabLog.i("turn", "req=$rid ended: cancelled on purpose ($why), not a failure; $got sentences had arrived")
+                    clearWeakNotice()
+                    if (got > 0) scope.launch { if (myTurn == turn) plan.answerComplete() }
+                    return@launch
+                }
                 if (got > 0) {
                     val total = SystemClock.elapsedRealtime() - turnStart
                     LabLog.i("timing", "$got of ${sentences.size} sentences in $total ms, average ${total / got} ms per line")
