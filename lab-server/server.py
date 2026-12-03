@@ -130,6 +130,8 @@ FILLERS: list[tuple[str, str | None, float]] = [
 
 
 THINK_COUNT = 3
+BG_QUIET_S = 20.0      # background renders wait this long after the last call line (fix 3 Dec)
+BG_TRIES = 30
 THINK_SECONDS = 2.5
 THINK_SPOTS = (0.35, 0.65, 0.95)       # where in the idle clip each thinking clip starts (fraction of the free length)
 
@@ -925,6 +927,36 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                 return models.voice_only(s.path(f"{tl}_idle.mp4"), s.cursor.get(tl, 0.0) % IDLE_LOOP_S, wav, out), False
             return None, False
 
+    def call_busy(s: Session) -> bool:
+        """A call line is being made, or one ended less than BG_QUIET_S ago (the next turn is likely close)."""
+        with s.lock:
+            running = any(not j.done for j in s.speaks.values())
+        return running or time.time() - s.last_speak < BG_QUIET_S
+
+    def background_render(s: Session, tl: str, text: str, tag: str = "") -> tuple[Path | None, bool]:
+        """A /prerender sentence that never holds up a call: it waits while the call is busy, renders under the session's render
+        lock, and stops at its next stage when a /speak arrives (then waits and starts again). Gives up after BG_TRIES."""
+        for _ in range(BG_TRIES):
+            while call_busy(s):
+                time.sleep(0.5)
+            if not s.render_lock.acquire(timeout=0.5):
+                continue
+            ev = threading.Event()
+            with s.lock:
+                s.bg_cancels.add(ev)
+            try:
+                if call_busy(s):
+                    continue
+                return render_or_fallback(s, tl, text, {"stage": "queued", "t": time.time(), "cancel": ev}, tag)
+            except SpeakCancelled:
+                print(f"[prerender] {tag}: gave way to a call line, will start again", flush=True)
+            finally:
+                with s.lock:
+                    s.bg_cancels.discard(ev)
+                s.render_lock.release()
+        print(f"[prerender] {tag}: gave up after {BG_TRIES} tries (the call kept the lab busy)", flush=True)
+        return None, False
+
     def check_sentences(sentences: list[str]) -> list[str]:
         clean = [" ".join(x.split()) for x in sentences if x and x.strip()]
         if not clean or len(clean) > MAX_SENTENCES or any(len(x) > MAX_SENTENCE_CHARS for x in clean):
@@ -1022,6 +1054,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             job.emit({"done": True})
         finally:
             job.done = True
+            s.last_speak = time.time()
             look.shutdown(wait=False, cancel_futures=True)
             order = ["queued", "tts", "age_voice", "motion", "lipsync", "composite"]
             parts = ", ".join(f"{k} {totals[k]:.1f} s" for k in order if totals.get(k, 0.0) >= 0.05)
@@ -1061,6 +1094,9 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                         other.cancel.set()
                 job = SpeakJob(rid)
                 s.speaks[rid] = job
+                s.last_speak = time.time()
+                for ev in list(s.bg_cancels):       # a background render in progress stops at its next stage
+                    ev.set()
                 for old in [k for k, j in s.speaks.items() if j.done and k != rid][:-8]:
                     s.speaks.pop(old, None)
                 print(f"[speak] {tag0} {len(sentences)} sentences ({sum(len(x) for x in sentences)} chars)", flush=True)
@@ -1124,7 +1160,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                 urls, ok = [], []
                 for text in sentences:
                     try:
-                        clip, synced = render_or_fallback(s, req.timeline, text)
+                        clip, synced = background_render(s, req.timeline, text, f"{s.id[:6]} prerender {key}")
                     except Exception as e:      # noqa: BLE001 - one line failing must not leave the job waiting for ever
                         print(f"[prerender] {s.id[:6]} {key} failed: {type(e).__name__}", flush=True)
                         clip, synced = None, False

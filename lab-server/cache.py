@@ -98,6 +98,10 @@ class Session:
     speaks: dict = field(default_factory=dict)
     voice_jobs: dict = field(default_factory=dict)          # spec lab-call-speed SP-6: voices being made ahead, by clip key
     render_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Background renders (/prerender: chips, greetings) give way to a call: each holds a cancel event here that /speak sets,
+    # and they wait while a call line ran in the last few seconds (fix 3 Dec: a call line waited 90 s behind chip prerenders).
+    bg_cancels: set = field(default_factory=set)
+    last_speak: float = 0.0
 
     def profile(self, timeline: str) -> str:
         """"declining" or "healthy": the voice and motion profile of a timeline."""
