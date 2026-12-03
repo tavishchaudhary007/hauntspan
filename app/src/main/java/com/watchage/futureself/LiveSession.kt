@@ -22,6 +22,8 @@ object LiveConstants {
     /** No setup from the primary model after this long: the one retry on [FALLBACK_MODEL] starts now. Gemini 4 set up in 19-27 s
      *  when it worked (3 Dec), so 30 s keeps those and cuts a 70 s failure to 30 s. Used by the on-device call (the lab call starts on 3.8). */
     const val SETUP_TIMEOUT_MS = 30_000L
+    /** P1-b diagnostic only: a short prompt with no persona, memory or tools, to time Gemini's setup without our payload. */
+    const val DIAGNOSTIC_PROMPT = "You are a friendly person on a phone call. Answer in one or two short sentences."
     /** Prebuilt voice described by Google as "mature"; chosen to sound older and warmer. */
     const val VOICE = "Gacrux"
     const val CALL_MS = 3 * 60_000L
@@ -119,6 +121,12 @@ interface LiveEvents {
 
     /** Spec lab-call-no-answer NA-5: Gemini's setup finished [ms] after the socket was opened (per connection, per model). */
     fun onSetupComplete(model: String, ms: Long) {}
+
+    /**
+     * Spec lab-call-startup-latency P1-a (log only): one step of the connection with its time, so the setup wait can be split into
+     * the socket handshake, Gemini's setup and the first audio and text. Lengths and times only, never words or tokens.
+     */
+    fun onTiming(step: String, detail: String) {}
 }
 
 /** GL-2: one retry on the older model, only when the primary has not finished its setup. Pure, unit tested. */
@@ -172,9 +180,17 @@ class LiveSession(
     private val schedule: (Long, () -> Unit) -> Unit = { ms, f -> Thread { Thread.sleep(ms); f() }.apply { isDaemon = true; name = "live-setup-timeout" }.start() },
     /** The model the token was minted for (user update 3 Dec: the calls start on [LiveConstants.FALLBACK_MODEL]). */
     startModel: String = LiveConstants.MODEL,
+    /**
+     * Spec lab-call-startup-latency P1-b: DIAGNOSTIC ONLY (debug builds, switched on by a flag file). The setup carries a short
+     * prompt and no tools, to tell a slow payload from a slow model. Never used in a normal call.
+     */
+    private val diagnosticMinimal: Boolean = false,
     /** Runs a suspend tool call off the socket thread and calls back with the result. */
     private val runTool: (suspend () -> Unit) -> Unit
 ) {
+    private var setupDoneAtMs = 0L
+    private var firstAudioSent = false
+    private var firstTextSeen = false
     /** The model this session is on: the primary, or the fallback after the one retry. */
     @Volatile var model: String = startModel
         private set
@@ -208,9 +224,11 @@ class LiveSession(
                 })
             })
             add("systemInstruction", JsonObject().apply {
-                add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", LivePrompts.system(look, other, textMode)) }) })
+                add("parts", JsonArray().apply { add(JsonObject().apply {
+                    addProperty("text", if (diagnosticMinimal) LiveConstants.DIAGNOSTIC_PROMPT else LivePrompts.system(look, other, textMode))
+                }) })
             })
-            add("tools", JsonArray().apply { add(JsonObject().apply { add("functionDeclarations", ToolRegistry.declarations()) }) })
+            if (!diagnosticMinimal) add("tools", JsonArray().apply { add(JsonObject().apply { add("functionDeclarations", ToolRegistry.declarations()) }) })
             add("inputAudioTranscription", JsonObject())
             add("outputAudioTranscription", JsonObject())
             add("realtimeInputConfig", JsonObject().apply { addProperty("activityHandling", "START_OF_ACTIVITY_INTERRUPTS") })
@@ -225,7 +243,17 @@ class LiveSession(
         openedAtMs = System.currentTimeMillis()
         val gen = ++generation
         val listener = object : LiveSocketListener {
-            override fun onOpen(socket: LiveSocket) { if (gen != generation) return; this@LiveSession.socket = socket; socket.send(setup(resumeHandle).toString()) }
+            override fun onOpen(socket: LiveSocket) {
+                if (gen != generation) return
+                this@LiveSession.socket = socket
+                val open = System.currentTimeMillis() - openedAtMs
+                val body = setup(resumeHandle).toString()
+                socket.send(body)
+                // P1-a: the handshake time, and how big the setup is (the prompt and the tools), to split the 27 s wait.
+                val prompt = if (diagnosticMinimal) LiveConstants.DIAGNOSTIC_PROMPT.length else LivePrompts.system(look, other, textMode).length
+                events.onTiming("socket", "open after $open ms; setup sent, ${body.length} chars (prompt $prompt chars, " +
+                    "${if (diagnosticMinimal) 0 else ToolRegistry.declarations().size()} tools${if (diagnosticMinimal) ", DIAGNOSTIC minimal setup" else ""})")
+            }
             override fun onMessage(text: String) { if (gen == generation) handle(text) }
             override fun onCloseCode(code: Int) { if (gen == generation) lastCloseCode = code }
             override fun onClosed(failed: Boolean) { if (gen == generation) dropped() }
@@ -254,7 +282,8 @@ class LiveSession(
         val m = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull() ?: return
         when {
             m.has("setupComplete") -> {
-                events.onSetupComplete(model, System.currentTimeMillis() - openedAtMs)
+                setupDoneAtMs = System.currentTimeMillis()
+                events.onSetupComplete(model, setupDoneAtMs - openedAtMs)
                 setState(LiveState.LIVE)
                 if (!greeted) {
                     greeted = true
@@ -279,6 +308,10 @@ class LiveSession(
         c.getAsJsonObject("inputTranscription")?.get("text")?.asString?.let { if (it.isNotBlank()) events.onCaption(true, it) }
         c.getAsJsonObject("outputTranscription")?.get("text")?.asString?.let {
             // Text mode: the transcript of the model's (unplayed) audio is the reply the lab speaks.
+            if (!firstTextSeen && it.isNotEmpty() && setupDoneAtMs != 0L) {
+                firstTextSeen = true
+                events.onTiming("first-text", "first reply text ${System.currentTimeMillis() - setupDoneAtMs} ms after setupComplete")
+            }
             if (textMode) { if (it.isNotEmpty()) events.onText(it) } else if (it.isNotBlank()) events.onCaption(false, it)
         }
         c.getAsJsonObject("modelTurn")?.getAsJsonArray("parts")?.forEach { p ->
@@ -317,6 +350,10 @@ class LiveSession(
     /** 16 kHz mono PCM16 from the mic. Ignored while muted. */
     fun sendAudio(pcm: ShortArray, length: Int = pcm.size) {
         if (muted || state != LiveState.LIVE) return
+        if (!firstAudioSent && setupDoneAtMs != 0L) {
+            firstAudioSent = true
+            events.onTiming("first-audio", "first mic audio sent ${System.currentTimeMillis() - setupDoneAtMs} ms after setupComplete")
+        }
         socket?.send(JsonObject().apply {
             add("realtimeInput", JsonObject().apply {
                 add("audio", JsonObject().apply {

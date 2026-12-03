@@ -595,7 +595,11 @@ class LabController(
             }
             val s = LiveSession(OkHttpLiveConnector(ghost.http, token), reg, look, events, textMode = true,
                 openingSaid = greeting?.text, startModel = com.watchage.futureself.LiveConstants.FALLBACK_MODEL,
+                // P1-b: diagnostic only, debug builds, when the flag file files/gemini_minimal exists (adb run-as ... touch).
+                diagnosticMinimal = com.watchage.BuildConfig.DEBUG && java.io.File(context.filesDir, "gemini_minimal").exists(),
             ) { block -> scope.launch(Dispatchers.Default) { block() } }
+            LabLog.i("gemini", "connecting")
+            micFirstChunk = true
             s.other = all.entries.firstOrNull { it.key != start && it.key in ready }?.value
             session = s
             s.start()
@@ -676,6 +680,12 @@ class LabController(
         for (i in 0 until n) { val v = b[i] / 32768.0; sum += v * v }
         val now = SystemClock.elapsedRealtime()
         val rms = kotlin.math.sqrt(sum / n.coerceAtLeast(1)).toFloat()
+        if (micFirstChunk) { micFirstChunk = false; LabLog.i("mic", "first chunk captured (${n} samples)") }
+        // P2-a: the loudest chunk of the last 2 s, read when a Gemini turn completes.
+        synchronized(recentRms) {
+            recentRms.addLast(now to rms)
+            while (recentRms.isNotEmpty() && now - recentRms.first().first > 2000) recentRms.removeFirst()
+        }
         // Every 5 s: the loudest chunk (so the speech threshold can be checked on a real phone).
         if (rms > micPeak) micPeak = rms
         if (now - micPeakAt >= 5000) { if (micPeakAt != 0L) LabLog.i("mic", "peak ${"%.3f".format(micPeak)} in 5 s (speech counts above ${EchoGuard.QUIET}, over playback above ${EchoGuard.LOUD})"); micPeak = 0f; micPeakAt = now }
@@ -705,6 +715,10 @@ class LabController(
         }
     }
 
+    @Volatile private var micFirstChunk = false
+    /** P2-a: Gemini's transcription of the user since the last Gemini turn (characters only). */
+    @Volatile private var heardChars = 0
+    private val recentRms = ArrayDeque<Pair<Long, Float>>()
     @Volatile private var firstTextAt = 0L
     @Volatile private var firstSentenceAt = 0L
     private val SENTENCE_END = Regex("[.!?\u2026][\"')\\]]*\\s")
@@ -713,7 +727,11 @@ class LabController(
         override fun onModel(model: String, fallbackReason: String?) =
             LabLog.i("gemini", if (fallbackReason == null) "model $model" else "fallback to $model: $fallbackReason")
         override fun onState(state: LiveState) = set { it.copy(callState = state) }
-        override fun onCaption(fromUser: Boolean, text: String) = caption(fromUser, text)
+        override fun onCaption(fromUser: Boolean, text: String) {
+            if (fromUser) heardChars += text.trim().length          // P2-a: what Gemini heard of the user (a length, never the words)
+            caption(fromUser, text)
+        }
+        override fun onTiming(step: String, detail: String) = LabLog.i("gemini", "$step: $detail")
         override fun onText(text: String) {
             synchronized(reply) {
                 val now = SystemClock.elapsedRealtime()
@@ -734,7 +752,11 @@ class LabController(
             val afterSpeech = userSpeaking || (last != 0L && now - last < SPEECH_WINDOW_MS)
             LabLog.i("gemini", "turn $gturn: ${text.length} chars, after user speech ${if (afterSpeech) "yes" else "no"}" +
                 (if (last != 0L) " (last mic speech ${(now - last) / 1000.0} s ago)" else " (no mic speech yet)") +
-                ", clip playing ${if (echo.playing) "yes" else "no"}, answer pending ${if (inflight.active()) "yes" else "no"}")
+                ", clip playing ${if (echo.playing) "yes" else "no"}, answer pending ${if (inflight.active()) "yes" else "no"}" +
+                // P2-a: did Gemini hear user words before this turn, and how loud was the mic just before it.
+                ", gemini heard $heardChars chars of the user, mic peak in the last 2 s " +
+                "${"%.3f".format(synchronized(recentRms) { recentRms.maxOfOrNull { it.second } ?: 0f })}")
+            heardChars = 0
             // Task 19 (lab-call-speed, log only): Gemini's gap after the user stops talking, to its first text and to the whole
             // reply (the lab gets the reply only when the turn is complete). Counted only when the turn follows a speech end.
             val first = firstTextAt; firstTextAt = 0L
