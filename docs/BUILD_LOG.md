@@ -679,3 +679,4 @@ No GPU on this PC, so these are built as flags that are all OFF by default, with
 - Tapping a room opens the phone again, as before (the room detail screen is not opened).
 - The years (+/-N yr) are right-aligned on each card.
 - Installed on the Galaxy Watch (438 x 438) and checked from screenshots: the pumpkin fills the screen at rest, scrolls up with the header below it, and the cards show the years at the right edge.
+- 23:52 follow-up: the pumpkin sat slightly high, and the header peeked in at the bottom, because list items shrink near the round edge, so the full-screen first item was smaller than the screen. The see-through first item is now 1.6 screens tall, so it covers the screen at rest. The pumpkin stays at top 0 until the header comes on screen, then moves up with it, and has no tap ripple. Checked on the watch from screenshots: at rest it matches the old position with no header showing, and scrolling moves the pumpkin and header together.

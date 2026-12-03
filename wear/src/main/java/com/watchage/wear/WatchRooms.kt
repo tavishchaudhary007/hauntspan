@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,15 +106,16 @@ fun HouseList(
     // offsets are from the viewport centre to the item's centre. The pumpkin follows the header below it (its scaled place), so the two
     // never overlap; before the header shows, it follows the see-through first item.
     val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.toPx() }
+    // User update 3 Dec: at rest the pumpkin sits exactly where it did before today (full screen, top at 0). It stays there until the
+    // header below it comes on screen, then moves up with the header, so the two never overlap and nothing jumps.
     val pumpkinTop by androidx.compose.runtime.remember(state) {
         androidx.compose.runtime.derivedStateOf {
             val items = state.layoutInfo.visibleItemsInfo
             val vh = state.layoutInfo.viewportSize.height.toFloat()
-            val first = items.firstOrNull { it.index == 0 }
             val header = items.firstOrNull { it.index == 1 }
             when {
-                header != null -> (vh / 2f + header.offset - header.size / 2f - gapPx - vh).takeIf { it > -vh }
-                first != null -> first.unadjustedOffset.toFloat()
+                header != null -> minOf(0f, vh / 2f + header.offset - header.size / 2f - gapPx - vh).takeIf { it > -vh }
+                items.any { it.index == 0 } -> 0f
                 else -> null
             }
         }
@@ -129,11 +131,16 @@ fun HouseList(
             ScalingLazyColumn(
                 state = state,
                 autoCentering = AutoCenteringParams(itemIndex = 0),
-                contentPadding = PaddingValues(start = pad, end = pad, top = 24.dp, bottom = 40.dp),
+                // Even top and bottom padding: the list then rests with the pumpkin item exactly on the screen (no shift, header hidden below).
+                contentPadding = PaddingValues(start = pad, end = pad, top = 32.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 item(key = "pumpkin") {
-                    Box(Modifier.fillParentMaxSize().clickable(onClick = onPumpkinTap)
+                    // Taller than the screen: list items shrink near the edges, and this one must still cover the whole screen at rest so
+                    // the header stays hidden below the pumpkin, as before. No ripple: the pumpkin page had none to show over it.
+                    Box(Modifier.fillParentMaxWidth().height((LocalConfiguration.current.screenHeightDp * 1.6f).dp)
+                        .clickable(interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null, onClick = onPumpkinTap)
                         .semantics { contentDescription = summary?.let { "Equivalent age ${it.age}. Open on phone" } ?: "Hauntspan. Open on phone" })
                 }
                 houseRooms(summary, nowMs, onOpenRoom)
