@@ -36,11 +36,24 @@ def make(tmp_path, models, **fl):
     return TestClient(create_app(models, SessionStore(tmp_path / "s"), TOKEN, sentence_timeout=30.0))
 
 
-def test_only_the_frame_queue_is_on_by_default():
+def test_frame_queue_and_matte_cache_are_on_by_default():
     flags.reset()
     snap = flags.snapshot()
     assert snap["frame_queue"] is True        # measured 4 Dec: faster, less VRAM, one lossy step fewer
-    assert not any(snap[k] for k in ("vae_fast", "matte_cache", "gpu_pack", "overlap_composite"))
+    assert snap["matte_cache"] is True        # measured 4 Dec: -2.0 s; the user saw no difference in the side-by-side pictures
+    assert not any(snap[k] for k in ("vae_fast", "gpu_pack", "overlap_composite"))
+
+
+def test_a_selfcheck_can_name_the_latest_finished_session(tmp_path):
+    class Checked(Packed):
+        def check_vae(self, face, track, workdir):
+            return {"ok": True}
+
+    c = make(tmp_path, Checked())
+    assert c.post("/selfcheck", json={"session_id": "latest", "timeline": "as_is", "name": "vae"}, headers=AUTH).status_code == 409
+    ready(c)
+    r = c.post("/selfcheck", json={"session_id": "latest", "timeline": "as_is", "name": "vae"}, headers=AUTH)
+    assert r.status_code == 200 and r.json() == {"ok": True}
 
 
 def test_flag_off_uses_the_video_path(tmp_path):

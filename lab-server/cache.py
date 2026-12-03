@@ -143,6 +143,13 @@ class SessionStore:
                 s.last_used = self.clock()
             return s
 
+    def newest_done(self) -> Session | None:
+        """The most recently made session whose setup has finished (the speed self-checks on Modal use it)."""
+        self.sweep()
+        with self._lock:
+            done = [s for s in self._sessions.values() if s.done and s.error is None]
+        return max(done, key=lambda s: s.created, default=None)
+
     def wipe(self, sid: str) -> bool:
         with self._lock:
             s = self._sessions.pop(sid, None)

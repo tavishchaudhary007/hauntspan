@@ -18,7 +18,7 @@ _DEFAULTS: dict[str, tuple[str, bool]] = {
     "idle_lipsync": ("LAB_IDLE_LIPSYNC", True),    # lip sync over the generated idle loop, no new word-timed motion per sentence (user decision 3 Dec)
     "avatar_prep": ("LAB_AVATAR_PREP", True),      # task 14: both futures' lip-sync avatars (detect, parse, VAE) made after setup, not on the first line
     "vae_fast": ("LAB_VAE_FAST", False),            # task 15: VAE decode split into decode and copy, with the options in LAB_VAE_OPTS (off until measured)
-    "matte_cache": ("LAB_MATTE_CACHE", False),      # task 16: the cut-out matte of each idle-loop frame made once, not per line (off until compared)
+    "matte_cache": ("LAB_MATTE_CACHE", True),       # task 16: the cut-out matte of each idle-loop frame made once, not per line (on 4 Dec: -2.0 s, user saw no difference)
     "gpu_pack": ("LAB_GPU_PACK", False),            # task 16: resize, blur and pack the frames on the GPU (off until compared)
     "frame_queue": ("LAB_FRAME_QUEUE", True),       # task 17: lip-sync frames go to the compositor in memory, no intermediate video (on 4 Dec: -0.5 s, -0.8 GB VRAM, one lossy step fewer)
     "overlap_composite": ("LAB_OVERLAP_COMPOSITE", False),   # task 18: the compositor works on finished frames while MuseTalk makes the next batch

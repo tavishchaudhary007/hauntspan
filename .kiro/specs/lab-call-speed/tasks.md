@@ -24,16 +24,17 @@ settings to run. The code and PC tests are mine.
 Dropped: MuseTalk per-bucket latent reuse (frames differ per line; replaced by batching in task 4), TensorRT (SP-9), Modal (its own
 spec, lab_modal; this code stays GPU-agnostic).
 
-## Round 2 tasks (3 Dec evening; none started, waiting for the user's approval)
+## Round 2 tasks (approved 3 Dec; measured on the Colab T4 4 Dec)
 
 One task at a time. Each: measure before and after (3 runs, median, cold and warm apart), log in docs/BUILD_LOG.md, targeted tests, secret scan, commit on future-self-v2-requiem-memory.
 
 - [x] 13. Prerender fault: `background_render` counts only real give-ways, waits against a 600 s deadline, logs the real reason. Test with a lock held 60 s.
-- [x] 14. (built, measurement needs Colab/Modal) Avatar prep at setup (SP-10): first future in setup, second after setup in the background, yield to calls, one retry, key and invalidation, cleared on close, expiry, deletion. Flag `avatar_prep`. Report the added setup seconds.
-- [~] 15. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) VAE decode benchmark (SP-11): split decode and copy, try each option, adopt only measured wins, warm-up before calls.
-- [~] 16. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) Matte cache and GPU pack (SP-12): side-by-side of cached and uncached mattes first; log which encoder runs.
-- [~] 17. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) Frame queue instead of the intermediate video (SP-13). Flag `frame_queue`, old path kept.
-- [~] 18. (built as an option, off by default; measure on Colab: /selfcheck vae, pack, matte, pipeline) Overlap compositing with MuseTalk (SP-14), counted once with task 16; dropped under 10 % gain.
+- [x] 14. Avatar prep at setup (SP-10), flag `avatar_prep` (on). Built and tested on the PC; the added setup seconds on Colab and Modal are not measured yet (`[avatar] ... ready in N s`).
+- [x] 15. VAE decode (SP-11): measured 4 Dec on the T4, no option faster (decode is the whole cost, the copy is 0.001 s). `vae_fast` stays OFF.
+- [~] 16. Matte cache ON by default (4 Dec: -2.0 s per 106-frame line; the user checked the three side-by-side pictures and saw no difference at the mouth, jaw, hair, silhouette or edges). Uncached path kept as the fallback. GPU pack (-1.35 s) stays OFF until the user's new `pack` check (colour difference where the matte shows it).
+- [x] 17. Frame queue ON by default (4 Dec: -0.5 s, 0.8 GB less VRAM, one lossy step fewer). Old video path kept as the fallback.
+- [~] 18. Overlap: OFF by default (T4: -0.35 s, 2 %, under the 10 % rule). Flag and code kept. Modal (8 CPUs) to be measured with `/selfcheck name=pipeline session_id=latest`; turned on there (lab_modal ENV) only on a meaningful win at no cost or quality loss.
+- [ ] 18b. Batch 8 against 16 for the UNet and decode, by the full-sentence baseline (not the VAE check). Adopt only on a full-sentence win.
 - [ ] 19. Measure Gemini's first-sentence gap (log only); build SP-15 only if the median gap is over 1 s.
-- [ ] 20. 20 fps experiment (SP-16): after 14-18 are measured; side-by-side for the user; off by default.
-- [ ] 21. Lab zip, Modal redeploy note, per-stage table and billed-seconds comparison in BUILD_LOG, final commits.
+- [ ] 20. 20 fps experiment (SP-16): not approved.
+- [ ] 21. Lab zip, Modal redeploy, per-stage table and billed-seconds comparison in BUILD_LOG, final commits.

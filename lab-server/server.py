@@ -418,7 +418,13 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     @app.post("/selfcheck", dependencies=[Depends(auth)])
     def selfcheck(req: SelfCheckRequest) -> dict:
         """Spec lab-call-speed: a local check the benchmark cell asks for, run on one session's face (not in the Worker's list).
-        source_cache: the same face and motion track rendered with the LivePortrait source cache off and on, frames compared."""
+        source_cache: the same face and motion track rendered with the LivePortrait source cache off and on, frames compared.
+        session_id "latest": the newest finished session (for Modal, where the benchmark cell cannot read the session folders)."""
+        if req.session_id == "latest":
+            newest = store.newest_done()
+            if newest is None:
+                raise HTTPException(status_code=409, detail="no finished session yet")
+            req = req.model_copy(update={"session_id": newest.id})
         s = session_or_404(req.session_id)
         entry = SELF_CHECKS.get(req.name)
         method, wants_voice = entry if entry else (None, False)
