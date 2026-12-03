@@ -808,3 +808,15 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 - Mic diagnostics: the per-turn reading is now the peak since the previous Gemini turn, also in dBFS (the old 2 s window ended before the user's words, so it read 0.000 while Gemini heard 20 characters). The call mic (VOICE_COMMUNICATION with echo cancellation and noise suppression) peaked at 0.004-0.024 RMS (about -48 to -32 dBFS) during speech, under the meter's 0.012 threshold; Gemini hears it fine. The meter decides nothing new: no turn is blocked by it.
 - Unprompted turns (lab call): a Gemini turn with no input of any kind since the previous turn (no words heard by Gemini, no speech edge, no chip, no switch, not the opening greeting) never cuts in on an answer. It waits; if there is still no input when the answer is done, it is not sent to the lab (logged "not rendered ... no GPU used"). A prompted reply always replaces an unprompted one. The greeting, chips, switches, real questions and barge-ins work as before. Seen case: turn 3 at 02:22:16 cut in on the greeting with 0 characters heard.
 - Tests: `LiveAddressOrderTest` 5 new (dual stack, IPv6-only, IPv4-only, nothing lost, dBFS), `LabCancelNotFailureTest` 6, `LiveSessionModelTest` 11, `LabNoAnswerTest` 11 pass. APK installed on the phone. Before (MEASURED): socket open 33.1, 63.4, 56.0 s. After: to be measured with calls.
+
+### 4 Dec: Gemini connection fix measured (phone, Wi-Fi, 02:41-02:44)
+| Call | DNS | Socket open (DNS + connect + TLS) | Gemini setup after open | First reply text after setup |
+|---|---|---|---|---|
+| Before, lab (3 calls, MEASURED) | not logged | 33.1 / 63.4 / 56.0 s | 2.4 / 2.1 / 2.1 s | 1.2 / 0.8 s |
+| After, lab call 1 (MEASURED) | 17 ms, 8 IPv4 + 8 IPv6 | 0.52 s | 2.36 s | 0.97 s |
+| After, lab call 2 (MEASURED) | 23 ms | 0.21 s | 2.48 s | 1.16 s |
+| After, on-device calls (3) | 5, 8, 58 ms | not logged in that build | not logged | not logged |
+- Improvement (MEASURED, lab call): from tap-to-Gemini-ready about 35-66 s to about 2.6-2.9 s. Only 2 after-fix lab calls were captured; mobile data not tested.
+- The on-device call did connect with the new order (its DNS lines show IPv4 first). It logs no setup times of its own; the connector now logs `LiveNet: socket open after <ms>` and `socket failed after <ms>` itself, so the next on-device calls are measured without touching on-device code. OkHttp's WebSocket ignores an EventListener (it sets `EventListener.NONE`), so the per-attempt listener was removed; it never logged anything.
+- Unprompted turn (MEASURED 02:41:53): turn 4, 164 characters with no input, waited and was "not rendered (no GPU used)". But the greeting's handoff code still cut its second sentence for that waiting turn (02:42:10). Fixed: an unprompted waiting turn never triggers a cut-in. Tests pass; installed.
+- Seen, not changed: the greeting's first sentence took 30.2 s (the first line after a restore); later lines 11.7 s.

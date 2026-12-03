@@ -868,7 +868,8 @@ class LabController(
                             if (_ui.value.notice == LabRecovery.WEAK_LINE || _ui.value.notice == LabRecovery.RESETTING) set { it.copy(notice = null) }
                             LabLog.i("player", "sentence ${line.index} handed to the player")
                             // A newer reply was waiting for this answer's first clip: it cuts in now (the clip plays on).
-                            if (pendingReply != null) cancelInFlight("a newer reply cuts in")
+                            // P2 fix (4 Dec, seen 02:42:10): an unprompted waiting turn must not cut in here either.
+                            if (pendingReply != null && !pendingUnprompted) cancelInFlight("a newer reply cuts in")
                         }
                     }
                 }

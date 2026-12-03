@@ -21,7 +21,8 @@ class OkHttpLiveConnector(base: OkHttpClient, private val token: String) : LiveC
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .dns(LiveDns(log))
-        .eventListener(LiveNetEvents(log))
+        // No EventListener: OkHttp's WebSocket replaces it with EventListener.NONE (seen 4 Dec: no attempt lines), so the open and
+        // failure times are logged from the socket callbacks below instead.
         .build()
 
     companion object { const val LOG_TAG = "LiveNet" }
@@ -29,15 +30,20 @@ class OkHttpLiveConnector(base: OkHttpClient, private val token: String) : LiveC
     override fun connect(listener: LiveSocketListener): LiveSocket {
         val url = LiveConstants.WS_URL + "?access_token=" + URLEncoder.encode(token, "UTF-8")
         var wrapper: LiveSocket? = null
+        val t0 = System.nanoTime()
         val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                log("socket open after ${(System.nanoTime() - t0) / 1_000_000} ms (DNS, connect and TLS)")
                 listener.onOpen(wrapper ?: wrap(webSocket).also { wrapper = it })
             }
             override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = listener.onMessage(bytes.utf8())
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { listener.onCloseCode(code); listener.onClosed(failed = code != 1000) }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { listener.onCloseCode(response?.code ?: 0); listener.onClosed(failed = true) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                log("socket failed after ${(System.nanoTime() - t0) / 1_000_000} ms: ${t.javaClass.simpleName}")
+                listener.onCloseCode(response?.code ?: 0); listener.onClosed(failed = true)
+            }
         })
         return wrapper ?: wrap(ws).also { wrapper = it }
     }
