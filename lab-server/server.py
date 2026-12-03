@@ -1042,16 +1042,25 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         items = [(it.key[:40], check_sentences(it.sentences)) for it in req.items[:8]]
         job = clip_key(s.id, req.timeline, "|".join(k for k, _ in items))
         with jobs_lock:
-            prerender_jobs[job] = {"done": False, "items": {}}
+            prerender_jobs[job] = {"done": False, "items": {}, "synced": {}}
 
         def run() -> None:
+            # `items[key]` lists the clips that exist (as before); `synced[key]` says, per sentence, whether it is a real lip-synced
+            # clip: a voice-over-the-idle-loop fallback or a failure is False, so a caller that caches a day's clips can refuse it
+            # (spec lab-call-speed task 8).
             for key, sentences in items:
-                urls = []
+                urls, ok = [], []
                 for text in sentences:
-                    clip, _ = render_or_fallback(s, req.timeline, text)
+                    try:
+                        clip, synced = render_or_fallback(s, req.timeline, text)
+                    except Exception as e:      # noqa: BLE001 - one line failing must not leave the job waiting for ever
+                        print(f"[prerender] {s.id[:6]} {key} failed: {type(e).__name__}", flush=True)
+                        clip, synced = None, False
                     if clip:
                         urls.append(url(s, clip.name))
+                    ok.append(bool(clip) and bool(synced))
                 prerender_jobs[job]["items"][key] = urls
+                prerender_jobs[job]["synced"][key] = ok
             prerender_jobs[job]["done"] = True
 
         setup_pool.submit(run)
