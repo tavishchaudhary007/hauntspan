@@ -416,6 +416,13 @@ fun LabCallContent(
             hint = if (quiet) "Turn up volume" else null
         )
         if (ui.debugOpen) LabDebugPanel(onTestLab, onCloseDebug)
+        // Spec modal-lab MODAL-3.4: which lab this call runs on, in the corner (fixed size, so nothing moves).
+        if (ui.modal) Text(
+            "Modal", color = Color.White, fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 8.dp, end = 12.dp)
+                .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)
+                .semantics { contentDescription = "This call uses the Modal lab" }
+        )
     }
 }
 

@@ -121,9 +121,10 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
     AutoEnterPip(context, enabled = (ui.phase == Phase.CALL || ui.phase == Phase.LAB_CALL) && ui.callState != LiveState.ENDED)
 
     var mic by remember { mutableStateOf(granted(context, Manifest.permission.RECORD_AUDIO)) }
-    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> mic = ok; vm.callBest(ok) }
+    var pendingModal by remember { mutableStateOf(false) }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> mic = ok; vm.callBest(ok, pendingModal) }
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    fun startCall() { if (mic) vm.callBest(true) else askMic.launch(Manifest.permission.RECORD_AUDIO) }
+    fun startCall(modal: Boolean = false) { if (mic) vm.callBest(true, modal) else { pendingModal = modal; askMic.launch(Manifest.permission.RECORD_AUDIO) } }
     val labUi by vm.lab.ui.collectAsState()
     val actions = CallActions(
         onChip = { vm.chip(it) },
@@ -134,7 +135,7 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
         onCaptions = { vm.toggleCaptions() },
         onEnd = { vm.hangUp() },
         onDeletePhoto = { vm.deleteFutureSelf() },
-        onRetry = { vm.endCall(); startCall() },
+        onRetry = { val m = vm.lab.lab.isModal; vm.endCall(); startCall(m) },
         onPip = { enterPip(context, true) },
         onToggleDemo = { vm.toggleDemo() },
         onSaveDemo = { vm.saveDemo() },
@@ -168,6 +169,7 @@ fun FutureSelfScreen(onBack: () -> Unit, vm: FutureSelfViewModel = hiltViewModel
                 look = ui.looks[Timeline.AS_IS],
                 aged = { GlFace(vm.revealRenderer, Modifier.fillMaxSize()) },
                 onCall = { startCall() },
+                onCallModal = if (vm.labConfigured) ({ startCall(modal = true) }) else null,
                 onBack = onBack,
                 onMakeReal = if (vm.labConfigured && !labUi.setupDone) ({ vm.openLabSetup() }) else null,
                 onDelete = { vm.deleteFaceAndVoice() },
@@ -428,7 +430,9 @@ fun RevealContent(
     onMakeReal: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     /** Spec future-self-reuse-recording RU-3.2: shown only when a valid saved take exists. */
-    onRecordAgain: (() -> Unit)? = null
+    onRecordAgain: (() -> Unit)? = null,
+    /** Spec modal-lab MODAL-3.1: the same call on the Modal lab (a test button next to the Colab one). */
+    onCallModal: (() -> Unit)? = null
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp).padding(LocalBottomBarPadding.current), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // Back, top left, instead of "Not now" (user request), nudged up and left into the corner.
@@ -451,8 +455,14 @@ fun RevealContent(
         }
         Text(LivePrompts.DISCLAIMER, color = Muted, fontSize = 12.sp)
         Spacer(Modifier.weight(1f))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            Button(onClick = onCall, colors = lamp(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Call your future self") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
+            Button(onClick = onCall, colors = lamp(), modifier = Modifier.heightIn(min = 48.dp)
+                .semantics { contentDescription = "Call your future self" }) { Text("Call your future self") }
+            // Same style and size; always there when the lab is configured, so the row never changes size (no layout shift).
+            onCallModal?.let {
+                Button(onClick = it, colors = lamp(), modifier = Modifier.heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Call your future self on the Modal lab" }) { Text("Call (Modal)") }
+            }
         }
         if (onMakeReal != null || onDelete != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             onMakeReal?.let { OutlinedButton(onClick = it, modifier = Modifier.heightIn(min = 48.dp)) { Text("Make it real (lab)", color = Premium.TextPrimary) } }

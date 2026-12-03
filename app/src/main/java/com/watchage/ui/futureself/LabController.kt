@@ -61,6 +61,8 @@ enum class LabStep { INTRO, CONSENT_LINE, SCRIPT, VIDEO, PHOTO, UPLOAD, BREWING,
 private const val RESETUP_MAX_MS = 8 * 60_000L
 
 data class LabUi(
+    /** Spec modal-lab MODAL-3.4: this call runs on the Modal lab (the "Modal" tag in the call corner). */
+    val modal: Boolean = false,
     val step: LabStep = LabStep.INTRO,
     val name: String = "",
     val recording: Boolean = false,
@@ -116,7 +118,34 @@ class LabController(
     private val looks: () -> Map<Timeline, TimelineLook>,
     private val renderer: () -> AgingRenderer?
 ) {
-    val lab = LabClient(ghost.http)
+    /** The lab the next call uses: Colab ("/lab", as before) or Modal ("/lab-modal", spec modal-lab). Switched by [useLab]. */
+    var lab = LabClient(ghost.http)
+        private set
+    /** Spec modal-lab MODAL-3.2: one warm-up ping every 5 min at most. */
+    private val warmGate = com.watchage.futureself.lab.ModalWarmGate.shared
+    private val modalLab by lazy {
+        LabClient(ghost.http, prefix = com.watchage.futureself.lab.LabEndpoint.MODAL, deviceId = com.watchage.futureself.lab.LabDevice.id(context))
+    }
+
+    /**
+     * Spec modal-lab MODAL-3.1: points the call at the Modal lab or back at Colab. Same call, same UI, same phone cache; only the
+     * base URL changes. A session belongs to one lab, so switching forgets the saved session id: the next call opens one on the
+     * chosen lab from the phone's cache (or the saved recording).
+     */
+    suspend fun useLab(modal: Boolean) {
+        if (lab.isModal == modal || _ui.value.calling) return
+        lab = if (modal) modalLab else LabClient(ghost.http)
+        cacheSyncRef = null
+        LabStore.setSession(context, null)
+        set { it.copy(setupDone = false, modal = modal) }
+        LabLog.i("call", "lab: ${if (modal) "Modal" else "Colab"}")
+    }
+
+    /** MODAL-3.2: called when the Future Self screen opens; loads the Modal models while the user reads. Fire and forget. */
+    fun warmModal() {
+        if (!modalLab.configured || !warmGate.take(SystemClock.elapsedRealtime())) return
+        scope.launch(Dispatchers.IO) { LabLog.i("call", "modal warm: ${if (modalLab.warm()) "ready" else "no answer"}") }
+    }
     private val _ui = MutableStateFlow(LabUi())
     val ui: StateFlow<LabUi> = _ui.asStateFlow()
     private fun set(f: (LabUi) -> LabUi) { _ui.value = f(_ui.value) }
@@ -133,8 +162,10 @@ class LabController(
     /** The saved take (spec future-self-reuse-recording), in the folder the flow records into. */
     private val saved get() = com.watchage.futureself.lab.SavedRecording(work)
 
-    /** Spec lab-call-phone-cache: the phone's cache of what the lab built. */
-    private val cacheSync by lazy { com.watchage.futureself.lab.LabCacheSync(context, lab) }
+    /** Spec lab-call-phone-cache: the phone's cache of what the lab built (made again for the other lab after [useLab]). */
+    private var cacheSyncRef: com.watchage.futureself.lab.LabCacheSync? = null
+    private val cacheSync: com.watchage.futureself.lab.LabCacheSync
+        get() = cacheSyncRef ?: com.watchage.futureself.lab.LabCacheSync(context, lab).also { cacheSyncRef = it }
 
     /** RU-2.2, off the main thread. */
     suspend fun canReuse(): Boolean = withContext(Dispatchers.IO) { saved.valid() }

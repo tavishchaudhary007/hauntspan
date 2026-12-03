@@ -40,10 +40,18 @@ data class SpokenLine(val index: Int, val text: String, val url: String?, val li
  * The lab, reached only through the Worker's /lab routes (FR-B.1): the phone sends its app token and never
  * sees the lab URL or lab token. No logging of anything sent or received.
  */
-class LabClient(base: OkHttpClient, private val workerUrl: String = BuildConfig.GHOST_DOCTOR_URL.trim(), private val appToken: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim()) {
+class LabClient(
+    base: OkHttpClient,
+    private val workerUrl: String = BuildConfig.GHOST_DOCTOR_URL.trim(),
+    private val appToken: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim(),
+    /** Spec modal-lab MODAL-3: "/lab" is the Colab lab, "/lab-modal" the Modal lab; the same API behind both. */
+    val prefix: String = LabEndpoint.COLAB,
+    /** Sent as X-Device-Id (the Worker's per-device limits for the Modal lab); null for Colab, as before. */
+    private val deviceId: String? = null,
+) {
     private val root: String? = runCatching {
         val u = URI(workerUrl)
-        if (u.scheme != "https" || u.host.isNullOrBlank()) null else "https://${u.host}${if (u.port > 0) ":${u.port}" else ""}/lab"
+        if (u.scheme != "https" || u.host.isNullOrBlank()) null else "https://${u.host}${if (u.port > 0) ":${u.port}" else ""}$prefix"
     }.getOrNull()
     private val http = base.newBuilder().readTimeout(150, TimeUnit.SECONDS).writeTimeout(150, TimeUnit.SECONDS).build()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -52,9 +60,21 @@ class LabClient(base: OkHttpClient, private val workerUrl: String = BuildConfig.
 
     /** Full URL of a lab path such as "/clips/abc/x.mp4" (for the player, with [headers]). */
     fun url(path: String): String = (root ?: "") + path
-    val headers: Map<String, String> get() = mapOf(TOKEN_HEADER to appToken)
+    val headers: Map<String, String> get() = mapOf(TOKEN_HEADER to appToken) + (deviceId?.let { mapOf(DEVICE_HEADER to it) } ?: emptyMap())
 
     private fun req(path: String) = Request.Builder().url(url(path)).header(TOKEN_HEADER, appToken)
+        .apply { deviceId?.let { header(DEVICE_HEADER, it) } }
+
+    /** True for the Modal lab (the "Modal" tag in the call corner, the warm-up ping). */
+    val isModal: Boolean get() = prefix == LabEndpoint.MODAL
+
+    /**
+     * Spec modal-lab MODAL-3.2: starts the Modal container and its models while the user reads the Future Self screen. Fire and
+     * forget; the answer is not needed. Modal only.
+     */
+    fun warm(): Boolean = isModal && configured && runCatching {
+        http.newBuilder().callTimeout(300, TimeUnit.SECONDS).build().newCall(req("/warm").get().build()).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
 
     /** The lab's fallback time per sentence in seconds, from the last /health that carried it (spec lab-call-no-answer NA-2). */
     @Volatile var speakFallbackS: Double? = null
@@ -368,7 +388,24 @@ class LabClient(base: OkHttpClient, private val workerUrl: String = BuildConfig.
         http.newCall(req("/session/$session").delete().build()).execute().use { it.isSuccessful || it.code == 404 }
     }.getOrDefault(false)
 
-    companion object { const val TOKEN_HEADER = "X-App-Token" }
+    companion object { const val TOKEN_HEADER = "X-App-Token"; const val DEVICE_HEADER = "X-Device-Id" }
+}
+
+/** Spec modal-lab: the two labs behind the Worker. */
+object LabEndpoint {
+    const val COLAB = "/lab"
+    const val MODAL = "/lab-modal"
+}
+
+/** Spec modal-lab MODAL-3.2: the warm-up ping goes out at most once every [EVERY_MS]. Pure, so it is unit-tested. */
+class ModalWarmGate(private val everyMs: Long = EVERY_MS) {
+    private var last = Long.MIN_VALUE / 2
+    @Synchronized fun take(nowMs: Long): Boolean = if (nowMs - last >= everyMs) { last = nowMs; true } else false
+    companion object {
+        const val EVERY_MS = 5 * 60_000L
+        /** One gate for the whole app process, so reopening the screen does not ping again within 5 min. */
+        val shared = ModalWarmGate()
+    }
 }
 
 /** The lab session id and the phone's clip cache (FR-C.4, FR-C.7). */

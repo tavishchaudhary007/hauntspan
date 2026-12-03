@@ -197,6 +197,7 @@ class FutureSelfViewModel @Inject constructor(
     /** Only from the first composition: rotation and recomposition never restart anything (FSV2-1.2). */
     fun start() {
         if (_ui.value.phase != Phase.LOADING) return
+        lab.warmModal()                 // spec modal-lab MODAL-3.2: the Modal models load while the user reads (at most every 5 min)
         viewModelScope.launch {
             val next = when {
                 !FutureSelfStore.consented(context) -> Phase.CONSENT
@@ -302,11 +303,13 @@ class FutureSelfViewModel @Inject constructor(
      * on-device call, with the candlelight line when the lab was set up but is asleep. A second tap,
      * a rotation or a recomposition is ignored by the controller (FSV2-1.2).
      */
-    fun callBest(micAllowed: Boolean) {
+    fun callBest(micAllowed: Boolean, modal: Boolean = false) {
         if (ctl.state == CallState.ENDED) ctl = CallController(backend) { SystemClock.elapsedRealtime() }
         if (ctl.state != CallState.IDLE) return
         micOk = micAllowed
         viewModelScope.launch {
+            // Spec modal-lab MODAL-3.1: the same call on the other lab; only the base URL changes ("Call your future self" stays Colab).
+            lab.useLab(modal)
             val demo = _ui.value.demo && FutureSelfDemo.available(context)
             labMode = demo
             if (!demo && labConfigured && micAllowed) {
@@ -329,7 +332,12 @@ class FutureSelfViewModel @Inject constructor(
             val wasSetUp = !labMode && labConfigured && lab.hasSession()
             captions.clear()
             set { it.copy(phase = if (labMode) Phase.LAB_CALL else Phase.CALL, captions = emptyList(), ended = null, elapsedMs = 0, labNote = null,
-                error = if (wasSetUp) com.watchage.futureself.lab.LabConstants.CANDLELIGHT else null, timeline = Timeline.AS_IS, previous = Timeline.AS_IS, switchedAt = 0L) }
+                error = when {
+                    // Spec modal-lab MODAL-3.3: the Modal button's on-device fallback says so in plain words.
+                    !labMode && lab.lab.isModal && labConfigured && micAllowed && !demo -> MODAL_UNAVAILABLE
+                    wasSetUp -> com.watchage.futureself.lab.LabConstants.CANDLELIGHT
+                    else -> null
+                }, timeline = Timeline.AS_IS, previous = Timeline.AS_IS, switchedAt = 0L) }
             if (demo) FutureSelfDemo.install(context)
             ctl.start()
         }
@@ -583,5 +591,7 @@ class FutureSelfViewModel @Inject constructor(
         val DEMO_FLAG = booleanPreferencesKey("future_self_demo")
         /** How long the candle loading screen waits for an awake but busy lab before the on-device call. */
         private const val LAB_WAIT_MS = 120_000L
+        /** Spec modal-lab MODAL-3.3: the note when the Modal lab does not answer and the on-device call takes over. */
+        const val MODAL_UNAVAILABLE = com.watchage.futureself.lab.LabRecovery.LAB_UNAVAILABLE
     }
 }
