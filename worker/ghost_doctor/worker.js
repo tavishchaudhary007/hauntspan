@@ -637,12 +637,70 @@ const LAB_RESPONSE_HEADERS = ["content-type", "content-length", "content-range",
 const LAB_TIMEOUT_MS = 120000;
 
 async function handleLab(request, env, path) {
+  return proxyLab(request, env, path, { prefix: "/lab", url: env.LAB_URL, token: env.LAB_TOKEN, timeoutMs: LAB_TIMEOUT_MS, routes: LAB_ROUTES });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Modal lab proxy (spec modal-lab MODAL-2)
+//
+//   /lab-modal/<path>  ->  MODAL_LAB_URL/<path>, with X-Lab-Token from the MODAL_LAB_TOKEN secret
+//
+// The same lab API as /lab (the Modal app runs the Colab server's code), plus GET /warm. The app never sees the Modal URL or token.
+// Limits per device (X-Device-Id, the app's random install id): 10 calls a day (a call = POST /session/open or /setup) and one
+// open session at a time (freed by /session/close, DELETE /session/<id>, DELETE /data, or after 15 min without a request, the lab's
+// own idle wipe). The counters live in this isolate's memory, so they are best effort (no KV binding), like /script's.
+
+const MODAL_ROUTES = [...LAB_ROUTES, ["GET", /^\/warm$/]];
+const MODAL_TIMEOUT_MS = 300000;            // a cold start (container plus model load) can take minutes before the first byte
+const MODAL_CALLS_PER_DAY = 10;
+const MODAL_SESSION_IDLE_MS = 15 * 60 * 1000;
+const MODAL_MAX_DEVICES = 500;
+const modalDevices = new Map();             // device -> {day, calls, session, seen}
+
+function modalDevice(id, now) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  let d = modalDevices.get(id);
+  if (!d || d.day !== day) {
+    if (!d && modalDevices.size >= MODAL_MAX_DEVICES) modalDevices.delete(modalDevices.keys().next().value);
+    d = { day, calls: 0, session: d && d.day !== day ? d.session : null, seen: d ? d.seen : now };
+    modalDevices.set(id, d);
+  }
+  if (d.session && now - d.seen > MODAL_SESSION_IDLE_MS) d.session = null;      // the lab wiped it by now
+  return d;
+}
+
+async function handleLabModal(request, env, path) {
   const expected = env.APP_TOKEN || "";
   const given = request.headers.get("x-app-token") || "";
   if (!expected || !(await sameToken(given, expected))) return json(401, { error: "unauthorized" });
-  if (!env.LAB_URL || !env.LAB_TOKEN) return json(503, { error: "lab not configured" });
-  const sub = path.slice("/lab".length);
-  const allowed = LAB_ROUTES.some(([m, re]) => m === request.method && re.test(sub));
+  const device = cleanText(request.headers.get("x-device-id") || "", 64);
+  if (!device) return json(400, { error: "device id required" });
+  const sub = path.slice("/lab-modal".length);
+  const now = Date.now();
+  const d = modalDevice(device, now);
+  const opens = request.method === "POST" && (sub === "/session/open" || sub === "/setup");
+  if (opens) {
+    if (d.session) return json(429, { error: "one session at a time" });
+    if (d.calls >= MODAL_CALLS_PER_DAY) return json(429, { error: "daily limit reached" });
+  }
+  const resp = await proxyLab(request, env, path, { prefix: "/lab-modal", url: env.MODAL_LAB_URL, token: env.MODAL_LAB_TOKEN, timeoutMs: MODAL_TIMEOUT_MS, routes: MODAL_ROUTES });
+  d.seen = now;
+  if (opens && resp.status >= 200 && resp.status < 300) {
+    d.calls += 1;
+    try { d.session = (await resp.clone().json()).session_id || "open"; } catch (_) { d.session = "open"; }
+  }
+  const closes = (request.method === "POST" && sub === "/session/close") || (request.method === "DELETE" && (sub === "/data" || sub.startsWith("/session/")));
+  if (closes && resp.status < 500) d.session = null;
+  return resp;
+}
+
+async function proxyLab(request, env, path, cfg) {
+  const expected = env.APP_TOKEN || "";
+  const given = request.headers.get("x-app-token") || "";
+  if (!expected || !(await sameToken(given, expected))) return json(401, { error: "unauthorized" });
+  if (!cfg.url || !cfg.token) return json(503, { error: "lab not configured" });
+  const sub = path.slice(cfg.prefix.length);
+  const allowed = cfg.routes.some(([m, re]) => m === request.method && re.test(sub));
   if (!allowed) return json(404, { error: "no such lab route" });
 
   const headers = new Headers();
@@ -650,15 +708,15 @@ async function handleLab(request, env, path) {
     const v = request.headers.get(h);
     if (v !== null) headers.set(h, v);
   }
-  headers.set("x-lab-token", env.LAB_TOKEN);
+  headers.set("x-lab-token", cfg.token);
   let query = "";
   if (sub === "/status") {
     query = new URL(request.url).search;
     if (!LAB_STATUS_QUERY.test(query)) return json(400, { error: "session_id required" });
   }
-  const target = env.LAB_URL.replace(/\/+$/, "") + sub + query;
+  const target = cfg.url.replace(/\/+$/, "") + sub + query;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LAB_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs);
   try {
     const hasBody = request.method === "POST";
     const resp = await fetch(target, {
@@ -691,6 +749,7 @@ export default {
     try {
       const path = new URL(request.url).pathname;
       if (path === "/music") return await handleMusic(request, env);
+      if (path.startsWith("/lab-modal/")) return await handleLabModal(request, env, path);
       if (path.startsWith("/lab/")) return await handleLab(request, env, path);
       if (request.method !== "POST") return json(405, { error: "POST only" });
 

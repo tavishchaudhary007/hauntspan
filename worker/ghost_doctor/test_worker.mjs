@@ -263,6 +263,40 @@ const tests = {
     assert.equal(c.init.headers.get("cookie"), null);
     assert.equal(logs.length, 0, "nothing logged");
   },
+  async "lab-modal: forwards to MODAL_LAB_URL with MODAL_LAB_TOKEN, has /warm, Colab /lab unchanged"() {
+    const MENV = { ...LAB_ENV, MODAL_LAB_URL: "https://ws--hauntspan-lab-lab-web-app.modal.run", MODAL_LAB_TOKEN: "modal-token-abc" };
+    geminiCalls = [];
+    geminiReply = () => new Response('{"ready":true}', { status: 200, headers: { "content-type": "application/json" } });
+    const h = { "x-app-token": env.APP_TOKEN, "x-device-id": "dev-a" };
+    const r = await worker.fetch(new Request("https://ghost.example/lab-modal/warm", { headers: h }), MENV);
+    assert.equal(r.status, 200);
+    assert.equal(geminiCalls[0].url, "https://ws--hauntspan-lab-lab-web-app.modal.run/warm");
+    assert.equal(geminiCalls[0].init.headers.get("x-lab-token"), "modal-token-abc");
+    assert.equal(geminiCalls[0].init.headers.get("x-app-token"), null);
+    geminiCalls = [];
+    await worker.fetch(new Request("https://ghost.example/lab/health", { headers: h }), MENV);
+    assert.equal(geminiCalls[0].url, "https://lab.example.trycloudflare.com/health");      // the Colab route still goes to Colab
+    assert.equal(geminiCalls[0].init.headers.get("x-lab-token"), "lab-token-xyz");
+    assert.equal((await worker.fetch(new Request("https://ghost.example/lab/warm", { headers: h }), MENV)).status, 404);
+    assert.equal((await worker.fetch(new Request("https://ghost.example/lab-modal/warm", { headers: { "x-app-token": env.APP_TOKEN } }), MENV)).status, 400);
+    assert.equal((await worker.fetch(new Request("https://ghost.example/lab-modal/warm", { headers: h }), LAB_ENV)).status, 503);
+  },
+  async "lab-modal: one open session per device and 10 calls a day"() {
+    const MENV = { ...LAB_ENV, MODAL_LAB_URL: "https://m.modal.run", MODAL_LAB_TOKEN: "t" };
+    geminiReply = () => new Response('{"session_id":"' + "s".repeat(24) + '"}', { status: 200, headers: { "content-type": "application/json" } });
+    const h = { "x-app-token": env.APP_TOKEN, "x-device-id": "dev-limits", "content-type": "multipart/form-data; boundary=x" };
+    const open = () => worker.fetch(new Request("https://ghost.example/lab-modal/session/open", { method: "POST", headers: h, body: "x" }), MENV);
+    const close = () => worker.fetch(new Request("https://ghost.example/lab-modal/session/close", { method: "POST", headers: h, body: "{}" }), MENV);
+    assert.equal((await open()).status, 200);
+    assert.equal((await open()).status, 429);          // the first session is still open
+    assert.equal((await close()).status, 200);
+    for (let i = 1; i < 10; i++) { assert.equal((await open()).status, 200); await close(); }
+    const r = await open();
+    assert.equal(r.status, 429);
+    assert.deepEqual(await r.json(), { error: "daily limit reached" });
+    const other = { ...h, "x-device-id": "dev-other" };
+    assert.equal((await worker.fetch(new Request("https://ghost.example/lab-modal/session/open", { method: "POST", headers: other, body: "x" }), MENV)).status, 200);
+  },
   async "lab: large multipart upload streams through unchanged"() {
     geminiCalls = [];
     geminiReply = (url, init) => new Response(init.body, { status: 200 });
