@@ -2,6 +2,9 @@ package com.watchage.ui.house
 
 import com.watchage.ui.components.LocalBottomBarPadding
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -140,7 +143,10 @@ fun HouseScreen(
             .onSizeChanged { pageH = it.height }
             .nestedScroll(pullToRefreshState.nestedScrollConnection)
     ) {
-        Column(Modifier.fillMaxSize().verticalScroll(pageScroll)) {
+        // User update 3 Dec: while the Ghost Doctor's reply (or its wait) is open, the page behind it is blurred, so the reply reads
+        // on frosted glass (Android 12+; older phones keep the dark scrim).
+        val overlay = state.ghostDoctorMessage != null || state.isLoadingGhost
+        Column(Modifier.fillMaxSize().then(if (overlay) Modifier.blur(20.dp) else Modifier).verticalScroll(pageScroll)) {
             HauntedStage(
                 signals = if (firstRun) com.watchage.ui.house.stage.StageSignals() else state.stageSignals,
                 ageText = ageText,
@@ -214,6 +220,7 @@ fun HouseScreen(
             GhostDoctorBubble(msg, onDismiss = { viewModel.dismissGhostDoctor() })
         }
         if (state.isLoadingGhost) {
+            androidx.activity.compose.BackHandler { viewModel.dismissGhostDoctor() }
             Box(
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)),
                 contentAlignment = Alignment.Center
@@ -380,14 +387,24 @@ private fun MetricCard(
 
 @Composable
 private fun GhostDoctorBubble(message: String, onDismiss: () -> Unit) {
+    // Back closes the reply and stays on Home (user update 3 Dec: it used to leave the app).
+    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    val shape = RoundedCornerShape(20.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.75f))
+            .background(Color.Black.copy(alpha = 0.45f))
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center
     ) {
-        GlassCard(Modifier.padding(24.dp).clickable(enabled = false) {}) {
+        Column(
+            Modifier.padding(24.dp).clickable(enabled = false) {}
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.06f))))
+                .background(Color(0xFF0E0A14).copy(alpha = 0.55f))
+                .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.32f), Color.White.copy(alpha = 0.08f))), shape)
+                .padding(20.dp)
+        ) {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                 Text("THE GHOST DOCTOR WHISPERS", style = PremiumType.Section)
                 Spacer(Modifier.height(12.dp))

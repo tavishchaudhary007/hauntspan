@@ -156,9 +156,12 @@ class HouseViewModel @Inject constructor(
         }
     }
 
+    private var ghostJob: kotlinx.coroutines.Job? = null
+
     fun fetchGhostDoctor() {
         val result = _uiState.value.ageResult ?: return
-        viewModelScope.launch {
+        ghostJob?.cancel()
+        ghostJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoadingGhost = true)
             val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 when (result) {
@@ -171,6 +174,8 @@ class HouseViewModel @Inject constructor(
     }
 
     fun dismissGhostDoctor() {
-        _uiState.value = _uiState.value.copy(ghostDoctorMessage = null)
+        // Back or Close (user update 3 Dec): also stops a narration still on its way, so it does not pop up later.
+        ghostJob?.cancel(); ghostJob = null
+        _uiState.value = _uiState.value.copy(ghostDoctorMessage = null, isLoadingGhost = false)
     }
 }
