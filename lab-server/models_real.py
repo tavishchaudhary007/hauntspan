@@ -41,6 +41,7 @@ class RealModels:
         animator = Animator(_env("LIVEPORTRAIT_DIR", "/content/LivePortrait"))
         lips = LipSyncer(_env("MUSETALK_DIR", "/content/MuseTalk"), face_landmarker=landmarker)
         comp = Compositor(w / "selfie_segmenter.tflite")
+        comp.encoder.probe()          # spec lab-call-speed SP-5: one test encode at start; the log says h264_nvenc or why libx264
         # Spec lab-call-speed SP-1: stage timers wait for the GPU at both ends, so a stage's seconds are its own (a few ms each).
         if os.environ.get("LAB_TIMING_SYNC", "1") == "1":
             import timing
@@ -52,7 +53,7 @@ class RealModels:
     def status(self) -> dict:
         return {"ready": True, "gpu": self.gpu, "models": {"aging": "FADING" if self.ager.fading_ckpt else "SAM",
                 "voice": type(self.voice_model).__name__, "motion": "LivePortrait", "lipsync": "MuseTalk v1.5",
-                "composite": "MediaPipe selfie (packed alpha)"}, "age_check": not self._age_failed}
+                "composite": "MediaPipe selfie (packed alpha)", "encoder": self.comp.encoder.describe()}, "age_check": not self._age_failed}
 
     def age(self, photo, chronological, target, out):
         return self.ager.age(photo, chronological, target, out)

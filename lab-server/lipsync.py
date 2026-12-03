@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import encoders
 import flags
 import musetalk_fast as fast
 import timing
@@ -319,8 +320,9 @@ class LipSyncer:
                     idx += 1
         writer.release()
         with timing.stage("mt.mux"):
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(silent), "-i", str(audio), "-c:v", "libx264",
-                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(out)], check=True)
+            # The compositor decodes this file and encodes the final clip, so the picture is not encoded a second time here
+            # (flag mux_copy; off = the old libx264 re-encode).
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(silent), "-i", str(audio)] + encoders.mux_args(flags.get("mux_copy")) + [str(out)], check=True)
         silent.unlink(missing_ok=True)
         return out
 

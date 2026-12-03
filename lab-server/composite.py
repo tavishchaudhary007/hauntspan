@@ -8,12 +8,15 @@ Picture: 720 x 1280. Packed frame: 1440 x 1280.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+import encoders
+import flags
 import timing
 
 W, H = 720, 1280
@@ -81,6 +84,7 @@ class Compositor:
         from mediapipe.tasks.python.vision import ImageSegmenter, ImageSegmenterOptions, RunningMode
 
         self.mp = mp
+        self.encoder = encoders.Encoder(enabled=lambda: flags.get("nvenc"), cq=int(os.environ.get("LAB_NVENC_CQ", "21")))
         self.seg = ImageSegmenter.create_from_options(ImageSegmenterOptions(
             base_options=BaseOptions(model_asset_path=str(segmenter_model)),
             running_mode=RunningMode.IMAGE, output_confidence_masks=True, output_category_mask=False,
@@ -94,35 +98,49 @@ class Compositor:
 
     def composite(self, person: Path, audio: Path | None, out: Path, breath=None) -> Path:
         """[breath]: optional per-frame stretch amounts (life.Track.breath); the last value is held past its end."""
-        cap = cv2.VideoCapture(str(person))
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{PACKED_W}x{PACKED_H}", "-r", str(FPS), "-i", "-"]
-        if audio is not None:
-            cmd += ["-i", str(audio), "-c:a", "aac", "-shortest"]
-        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
-        enc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-        i = 0
-        while True:
-            with timing.stage("comp.read"):
-                ok, f = cap.read()
-            if not ok:
-                break
-            m = self.mask(f)
-            with timing.stage("comp.pack"):
-                if breath is not None and len(breath):
-                    b = float(breath[min(i, len(breath) - 1)])
-                    f, m = stretch_bottom(f, b), stretch_bottom(m, b)
-                packed = pack_frame(f, m).tobytes()
-            with timing.stage("comp.encode"):
-                enc.stdin.write(packed)
-            i += 1
-        cap.release()
-        with timing.stage("comp.encode"):
-            enc.stdin.close()
-            enc.wait()
+        # The final encode: NVENC when the runtime has it and the flag is on, else the libx264 command as before (spec lab-call-speed SP-5).
+        self.encoder.run(lambda name, vargs: self._encode(person, audio, out, breath, vargs))
         if audio is not None:
             with timing.stage("comp.audio"):
                 ensure_audio(out, audio)
         return out
+
+    def _encode(self, person: Path, audio: Path | None, out: Path, breath, vargs: list) -> None:
+        """One whole encode of [person] into [out] with the video arguments [vargs]; raises when ffmpeg fails, so the caller can retry."""
+        cap = cv2.VideoCapture(str(person))
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{PACKED_W}x{PACKED_H}", "-r", str(FPS), "-i", "-"]
+        if audio is not None:
+            cmd += ["-i", str(audio), "-c:a", "aac", "-shortest"]
+        cmd += vargs + [str(out)]
+        enc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            i = 0
+            while True:
+                with timing.stage("comp.read"):
+                    ok, f = cap.read()
+                if not ok:
+                    break
+                m = self.mask(f)
+                with timing.stage("comp.pack"):
+                    if breath is not None and len(breath):
+                        b = float(breath[min(i, len(breath) - 1)])
+                        f, m = stretch_bottom(f, b), stretch_bottom(m, b)
+                    packed = pack_frame(f, m).tobytes()
+                with timing.stage("comp.encode"):
+                    enc.stdin.write(packed)
+                i += 1
+            with timing.stage("comp.encode"):
+                enc.stdin.close()
+                err = enc.stderr.read().decode(errors="replace") if enc.stderr is not None else ""
+                code = enc.wait()
+            if code != 0:
+                first = next((ln.strip() for ln in err.splitlines() if ln.strip()), "no message")
+                raise RuntimeError(f"ffmpeg exit {code}: {first[:160]}")
+        except BaseException:
+            enc.kill()
+            raise
+        finally:
+            cap.release()
 
 
 def has_audio(video: Path) -> bool:

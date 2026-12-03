@@ -13,6 +13,7 @@ _DEFAULTS: dict[str, tuple[str, bool]] = {
     "fast_prep": ("LAB_FAST_PREP", True),          # batched face parsing and VAE encode (MuseTalk prep)
     "fast_detect": ("LAB_FAST_DETECT", True),      # face detection in several threads (LAB_DETECT_THREADS, default 4)
     "nvenc": ("LAB_NVENC", True),                  # h264_nvenc encode with libx264 fallback
+    "mux_copy": ("LAB_MUX_COPY", True),            # MuseTalk's silent frames get their voice by copying the picture, not re-encoding it
     "overlap": ("LAB_OVERLAP", True),              # TTS of the next sentence while the MuseTalk lane works
 }
 
