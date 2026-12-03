@@ -103,6 +103,11 @@ class RealModels:
             raise RuntimeError("the fp16 check needs the Chatterbox voice")
         return self.voice_model.check_fp16(voice, workdir)
 
+    def free_vram_bytes(self):
+        """SP-6: free GPU memory, for the overlap guard."""
+        import torch
+        return torch.cuda.mem_get_info()[0]
+
     def get_batches(self):
         return self.lips.get_batches()
 

@@ -782,22 +782,16 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     def start_warmup(s: Session) -> None:
         threading.Thread(target=warm_up, args=(s,), daemon=True, name="warmup").start()
 
-    def render_sentence(s: Session, tl: str, text: str, name: str | None = None, progress: dict | None = None, tag: str = "",
-                        raw_take: Path | None = None) -> Path:
-        """TTS, lip sync on the next idle segment, composite. Cached by session, timeline and text. [raw_take]: a filler's
-        cached un-aged voice take (spec lab-call-phone-cache PC-3): used instead of TTS, then aged with the exact age."""
-        key = clip_key(s.id, tl, text)
-        out = s.path(f"{name or 'say_' + key}.mp4")
-        if out.exists():
-            return out
+    def make_voice(s: Session, tl: str, text: str, key: str, progress: dict | None, tag: str, raw_take: Path | None, lane) -> Path:
+        """The sentence's voice: Chatterbox on [lane] (the GPU lane, or the separate voice lane of spec lab-call-speed SP-6), then the
+        aged voice on the CPU at the exact looks age. Exactly what render_sentence always did for the voice; returns the WAV."""
         wav = s.path(f"tts_{key}.wav")
-        mark(progress, "tts", tag)
         if age_voice_on() and hasattr(models, "age_voice"):
             # RR-1.5: the aged voice replaces the old per-profile shift, so TTS gives the unshifted voice.
             if raw_take is not None:
                 raw = s.path(f"tts_{key}_raw.wav"); shutil.copyfile(raw_take, raw)
             else:
-                raw = gpu.submit(models.tts, text, s.voice, "healthy", s.path(f"tts_{key}_raw.wav")).result()
+                raw = lane.submit(models.tts, text, s.voice, "healthy", s.path(f"tts_{key}_raw.wav")).result()
             mark(progress, "age_voice", tag)
             try:
                 # PC-5: on the CPU pool, so the GPU is free for other work meanwhile. Always the exact looks age.
@@ -809,7 +803,53 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         elif raw_take is not None:
             voice_mod.shift(raw_take, s.profile(tl), wav)
         else:
-            wav = gpu.submit(models.tts, text, s.voice, s.profile(tl), wav).result()
+            wav = lane.submit(models.tts, text, s.voice, s.profile(tl), wav).result()
+        return wav
+
+    # Spec lab-call-speed SP-6: while sentence N is in motion, lip sync and composite, sentence N+1's voice is made on its own lane.
+    # Only the voice overlaps: the one GPU lane still runs motion, lip sync and composite one after another, so two lip syncs never run at once.
+    gpu_voice = timing.CtxPool(max_workers=1, thread_name_prefix="voice")
+    voice_pool = timing.CtxPool(max_workers=1, thread_name_prefix="voiceahead")
+    OVERLAP_VRAM_FLOOR = 2.5e9
+
+    def overlap_ok() -> bool:
+        """The overlap flag is on and there is room: at least [OVERLAP_VRAM_FLOOR] bytes free (when the models can say)."""
+        if not flags.get("overlap"):
+            return False
+        free = getattr(models, "free_vram_bytes", None)
+        try:
+            return free is None or free() >= OVERLAP_VRAM_FLOOR
+        except Exception:      # noqa: BLE001 - cannot tell: do not overlap
+            return False
+
+    def start_voice_ahead(s: Session, tl: str, text: str, tag: str) -> None:
+        key = clip_key(s.id, tl, text)
+        if key in s.voice_jobs or s.path(f"tts_{key}.wav").exists() or s.path(f"say_{key}.mp4").exists():
+            return
+        print(f"[speak] {tag} voice ahead (overlap)", flush=True)
+        s.voice_jobs[key] = voice_pool.submit(make_voice, s, tl, text, key, None, tag, None, gpu_voice)
+
+    def render_sentence(s: Session, tl: str, text: str, name: str | None = None, progress: dict | None = None, tag: str = "",
+                        raw_take: Path | None = None) -> Path:
+        """TTS, lip sync on the next idle segment, composite. Cached by session, timeline and text. [raw_take]: a filler's
+        cached un-aged voice take (spec lab-call-phone-cache PC-3): used instead of TTS, then aged with the exact age."""
+        key = clip_key(s.id, tl, text)
+        out = s.path(f"{name or 'say_' + key}.mp4")
+        if out.exists():
+            return out
+        wav = s.path(f"tts_{key}.wav")
+        # Spec lab-call-speed SP-6: this sentence's voice may already have been made while the sentence before it was in motion and lip sync.
+        ahead = s.voice_jobs.pop(key, None)
+        mark(progress, "tts", tag)
+        voice_ready = False
+        if ahead is not None:
+            try:
+                ahead.result()
+                voice_ready = wav.exists()
+            except Exception as e:     # noqa: BLE001 - made here instead, the normal way
+                _note("voice-ahead", e)
+        if not voice_ready:
+            wav = make_voice(s, tl, text, key, progress, tag, raw_take, gpu)
         timing.mark("first_audio")        # SP-1: the voice (TTS and aged voice) is ready
         if idle_life_on() and hasattr(models, "animate_track"):
             try:
@@ -905,6 +945,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     progress = progs[i]
                     tag = f"{tag0} #{i}"
                     t0 = time.time()
+                    if i + 1 < len(sentences) and overlap_ok():          # SP-6: the next voice while this sentence is in motion and lip sync
+                        start_voice_ahead(s, tl, sentences[i + 1], f"{tag0} #{i + 1}")
                     try:
                         clip, synced = nxt.result() if nxt is not None else render_k(i)
                     except Exception as e:     # noqa: BLE001 - reported to the phone as {stage, error}

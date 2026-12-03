@@ -14,7 +14,7 @@ _DEFAULTS: dict[str, tuple[str, bool]] = {
     "fast_detect": ("LAB_FAST_DETECT", True),      # face detection in several threads (LAB_DETECT_THREADS, default 4)
     "nvenc": ("LAB_NVENC", True),                  # h264_nvenc encode with libx264 fallback
     "mux_copy": ("LAB_MUX_COPY", True),            # MuseTalk's silent frames get their voice by copying the picture, not re-encoding it
-    "overlap": ("LAB_OVERLAP", True),              # TTS of the next sentence while the MuseTalk lane works
+    "overlap": ("LAB_OVERLAP", False),             # next sentence's voice made while this one is in motion and lip sync (off until the baseline shows a gain of 10 % or more)
 }
 
 _lock = threading.Lock()

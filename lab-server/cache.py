@@ -96,6 +96,7 @@ class Session:
     cached: bool = False
     # Spec lab-call-no-answer NA-1: the /speak jobs of this session by request id, and one render at a time.
     speaks: dict = field(default_factory=dict)
+    voice_jobs: dict = field(default_factory=dict)          # spec lab-call-speed SP-6: voices being made ahead, by clip key
     render_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def profile(self, timeline: str) -> str:

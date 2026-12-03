@@ -94,7 +94,7 @@ def test_wrap_timed_wraps_what_exists_skips_the_rest_and_never_wraps_twice():
 
 def test_flags_defaults_updates_and_errors(monkeypatch):
     flags.reset()
-    assert flags.snapshot() == {"fp16": True, "source_cache": True, "fast_prep": True, "fast_detect": True, "nvenc": True, "mux_copy": True, "overlap": True}
+    assert flags.snapshot() == {"fp16": True, "source_cache": True, "fast_prep": True, "fast_detect": True, "nvenc": True, "mux_copy": True, "overlap": False}
     assert flags.update({"fp16": False})["fp16"] is False and flags.get("fp16") is False
     with pytest.raises(KeyError):
         flags.update({"warp_speed": True})
