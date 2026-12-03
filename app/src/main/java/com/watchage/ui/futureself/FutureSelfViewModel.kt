@@ -141,6 +141,8 @@ class FutureSelfViewModel @Inject constructor(
      */
     private var resumeChecked = false
     init {
+        // Fix 4 Dec: a stored running phase with no live job is recovered first, so Call never opens a preparation nobody runs.
+        viewModelScope.launch { runCatching { com.watchage.futureself.lab.prepare.Prepare.reconcile(context) } }
         viewModelScope.launch {
             kotlinx.coroutines.flow.combine(_ui, lab.ui) { f, l -> f.phase to l.step }.collect { (phase, step) ->
                 if (resumeChecked) return@collect

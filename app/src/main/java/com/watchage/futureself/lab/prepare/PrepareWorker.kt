@@ -60,7 +60,17 @@ class PrepareWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             s = PrepareStore.update(c) { it.copy(exitSeen = ExitRule.newestAfter(it, exits)) }
         }
         val sync = LabCacheSync(c, lab)
+        LabLog.i("prepare", "job runs (attempt ${runAttemptCount + 1}), phase ${s.phase}, session ${if (s.sessionId != null) "known" else "none yet"}")
         if (s.sessionId == null) {
+            // Fix 4 Dec: a cold Modal lab answers its first request only after 1-3 min, while this job's client times out in 10 s, so
+            // the upload failed and waited in WorkManager's backoff with the screen on "sending". Wait for the lab to wake first
+            // (the existing /warm, up to 5 min); this is the same wake the call itself pays, no extra GPU.
+            if (s.modal) {
+                val t0 = SystemClock.elapsedRealtime()
+                val awake = lab.warm()
+                LabLog.i("prepare", "modal lab ${if (awake) "awake" else "not answering"} after ${(SystemClock.elapsedRealtime() - t0) / 1000} s")
+                if (!awake) return if (runAttemptCount < Prepare.MAX_ATTEMPTS - 1) Result.retry() else end(c, jobId, PrepareEvent.UploadFailed(false))
+            }
             val saved = SavedRecording(LabStore.work(c))
             if (!saved.valid()) return end(c, jobId, PrepareEvent.UploadFailed(false))
             val ages = com.google.gson.Gson().fromJson(inputData.getString(Prepare.KEY_AGES), Map::class.java)
