@@ -123,8 +123,16 @@ def check_pack(models, face, track, workdir, n: int = 25, runs: int = 3) -> dict
             cpu_s.append(c); gpu_s.append(g)
     cpu_a, gpu_a = np.stack(cpu), np.stack(gpu)
     w = comp.W
+    # Colour only shows where the matte lets it through (the app multiplies colour by the matte): the difference there, matte-weighted.
+    m = cpu_a[:, :, w:, 0].astype(np.float32) / 255.0
+    d = np.abs(cpu_a[:, :, :w].astype(np.int16) - gpu_a[:, :, :w].astype(np.int16)).max(axis=3).astype(np.float32)
+    seen = d * m
+    inside = m > 0.5
+    visible = {"max_seen": int(round(float(seen.max()))), "mean_seen": round(float(seen.sum() / max(m.sum(), 1e-6)), 4),
+               "share_over_8_inside_person": round(float((d[inside] > 8).mean()) if inside.any() else 0.0, 6)}
     return {"frames": len(frames), "cpu_s": _median(cpu_s), "gpu_s": _median(gpu_s),
-            "colour_diff": _diff(cpu_a[:, :, :w], gpu_a[:, :, :w]), "matte_diff": _diff(cpu_a[:, :, w:], gpu_a[:, :, w:])}
+            "colour_diff": _diff(cpu_a[:, :, :w], gpu_a[:, :, :w]), "colour_diff_visible": visible,
+            "matte_diff": _diff(cpu_a[:, :, w:], gpu_a[:, :, w:])}
 
 
 def check_matte(models, face, track, workdir, voice) -> dict:
