@@ -132,7 +132,7 @@ object SpeakDeadlines {
  * While a filler or an answer plays (and [TAIL_MS] after), the mic needs [LOUD] for [HOLD_MS] to count as a barge-in,
  * and until then Gemini gets silence instead of the speaker's echo.
  */
-class EchoGuard(private val quiet: Float = 0.03f) {
+class EchoGuard(private val quiet: Float = QUIET) {
     @Volatile var playing = false
         private set
     @Volatile private var tailUntil = 0L
@@ -160,6 +160,11 @@ class EchoGuard(private val quiet: Float = 0.03f) {
     }
 
     companion object {
+        /**
+         * Speech level while nothing plays. Was 0.03: on the phone (Samsung, call mic with noise suppression) no speech crossed it in
+         * a whole call (3 Dec log: "no mic speech yet" on every turn), so talking never counted. The peaks are now logged.
+         */
+        const val QUIET = 0.012f
         const val LOUD = 0.12f
         const val HOLD_MS = 300L
         const val TAIL_MS = 400L

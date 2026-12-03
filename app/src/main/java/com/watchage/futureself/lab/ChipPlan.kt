@@ -40,4 +40,8 @@ object LabDevice {
     }
 
     fun wipe(context: Context) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply() }
+
+    /** Spec modal-lab: the lab the last call used, so the background build (greeting, chips) renders on the same one. */
+    fun lastLabModal(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("last_modal", false)
+    fun setLastLabModal(context: Context, modal: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("last_modal", modal).apply() }
 }

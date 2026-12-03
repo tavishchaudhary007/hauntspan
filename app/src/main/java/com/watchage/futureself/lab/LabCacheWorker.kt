@@ -34,7 +34,10 @@ class LabCacheWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val lab = LabClient(OkHttpClient())
+        // Spec modal-lab: the greeting and chips are rendered on the lab the user last called (Modal or Colab), so the next call on
+        // that lab finds its opening line ready. The cache keys hold the model versions, so either lab's clips are reused only as built.
+        val lab = if (LabDevice.lastLabModal(applicationContext))
+            LabClient(OkHttpClient(), prefix = LabEndpoint.MODAL, deviceId = LabDevice.id(applicationContext)) else LabClient(OkHttpClient())
         if (!lab.configured) return Result.success()
         val saved = SavedRecording(LabStore.work(applicationContext))
         if (!saved.valid()) return Result.success()

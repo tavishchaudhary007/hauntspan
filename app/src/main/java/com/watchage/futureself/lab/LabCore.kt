@@ -132,6 +132,15 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
     var fillersSinceAnswer = 0
         private set
 
+    /**
+     * A new answer starts while the previous one is still playing (a waiting or cutting-in reply, fix 3 Dec): the clip on screen
+     * plays to its end, the older answer's clips not yet shown are dropped, and the new answer's sentences queue from index 0.
+     * Before this, the new answer's clips waited for indexes the old answer had used and never played.
+     */
+    fun nextAnswer() {
+        queue.clear(); arrived.clear(); nextIndex = 0; answering = true; answerDone = false; thinksThisTurn = 0
+    }
+
     /** After an error state the next question may have its filler again. */
     fun resetFillers() { fillersSinceAnswer = 0 }
 

@@ -131,6 +131,14 @@ class LabPlayer(context: Context, private val planner: PlaybackPlanner) {
         planner.upcoming.filter { it.url !in have }.forEach { player.addMediaItem(item(it)) }
     }
 
+    /** A new answer replaced the queued rest of the old one (PlaybackPlanner.nextAnswer): drop those items, keep the clip on screen. */
+    fun dropQueued() {
+        val keep = planner.upcoming.map { it.url }.toSet()
+        for (i in player.mediaItemCount - 1 downTo player.currentMediaItemIndex + 1) {
+            if (player.getMediaItemAt(i).mediaId !in keep) player.removeMediaItem(i)
+        }
+    }
+
     fun release() = player.release()
 
     /** The current clip's file and the position in it (ms), on the main thread: the lab call's caption clock. */

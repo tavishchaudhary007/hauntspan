@@ -43,7 +43,9 @@ object LivePrompts {
     const val OPENING_EXAMPLE = "So... you finally called. Sit down, we need to talk about your sleep."
 
     /** Spec lab-call-speed SP-7: the real (lab) call renders every sentence as video on a T4, so a reply is one or two short sentences. */
-    const val LAB_LENGTH_RULE = "One or two short sentences per turn, about 25 words at most in all, plain text, no lists or emoji."
+    const val LAB_LENGTH_RULE = "One or two short sentences per turn, about 25 words at most in all, plain text, no lists or emoji. " +
+        // User decision 3 Dec: the lab renders sentence by sentence, so a very short first sentence reaches the user much sooner.
+        "Always start with a very short first sentence of 2 to 5 words (for example: Ah, that. or: Yes, I remember.), then the rest."
 
     private fun age(a: Double) = String.format(Locale.US, "%.0f", a)
 

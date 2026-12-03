@@ -138,6 +138,7 @@ class LabController(
         cacheSyncRef = null
         LabStore.setSession(context, null)
         set { it.copy(setupDone = false, modal = modal) }
+        com.watchage.futureself.lab.LabDevice.setLastLabModal(context, modal)
         LabLog.i("call", "lab: ${if (modal) "Modal" else "Colab"}")
     }
 
@@ -616,6 +617,8 @@ class LabController(
     }
 
     private val SPEECH_WINDOW_MS = 20_000L
+    @Volatile private var micPeak = 0f
+    @Volatile private var micPeakAt = 0L
     private val echo = EchoGuard()
     private val silence = ShortArray(8192)
 
@@ -624,7 +627,11 @@ class LabController(
         var sum = 0.0
         for (i in 0 until n) { val v = b[i] / 32768.0; sum += v * v }
         val now = SystemClock.elapsedRealtime()
-        echo.level(kotlin.math.sqrt(sum / n.coerceAtLeast(1)).toFloat(), now)?.let { speaking -> scope.launch { onSpeaking(speaking) } }
+        val rms = kotlin.math.sqrt(sum / n.coerceAtLeast(1)).toFloat()
+        // Every 5 s: the loudest chunk (so the speech threshold can be checked on a real phone).
+        if (rms > micPeak) micPeak = rms
+        if (now - micPeakAt >= 5000) { if (micPeakAt != 0L) LabLog.i("mic", "peak ${"%.3f".format(micPeak)} in 5 s (speech counts above ${EchoGuard.QUIET}, over playback above ${EchoGuard.LOUD})"); micPeak = 0f; micPeakAt = now }
+        echo.level(rms, now)?.let { speaking -> scope.launch { onSpeaking(speaking) } }
         if (echo.pass(now) || n > silence.size) s.sendAudio(b, n) else s.sendAudio(silence, n)
     }
 
@@ -674,7 +681,12 @@ class LabController(
             scope.launch {
                 if (inflight.active()) {
                     pendingReply = text to gturn
-                    LabLog.i("turn", "gemini turn $gturn waits: the answer before it is still being made")
+                    // User decision 3 Dec: once the older answer has a clip on screen, the newer reply cuts in: the sentence still being
+                    // made stops and the lab starts on the new one (the clip on screen finishes). Before its first clip, it waits.
+                    if (planner?.current is Clip.Answer) {
+                        LabLog.i("turn", "gemini turn $gturn cuts in: the rest of the older answer is dropped")
+                        cancelInFlight("a newer reply cuts in")
+                    } else LabLog.i("turn", "gemini turn $gturn waits: the answer before it is still being made")
                 } else answer(text, gturn)
             }
         }
@@ -704,7 +716,7 @@ class LabController(
         inflight.begin(myTurn)          // pending from now on: an empty Gemini turn must not drop it
         LabLog.turn()
         LabLog.i("turn", "script ${text.length} chars, ${LabSentences.split(text).take(4).size} sentences, gemini turn $gturn, req=$rid")
-        if (!plan.isAnswering) plan.userStopped()?.let { player?.show(it) }
+        if (!plan.isAnswering) plan.userStopped()?.let { player?.show(it) } else { plan.nextAnswer(); player?.dropQueued() }
         val sentences = LabSentences.split(text).take(4)
         val tl = _ui.value.timeline
         val question = synchronized(captions) { captions.lastOrNull { it.fromUser }?.text }
@@ -736,6 +748,8 @@ class LabController(
                             plan.answer(line.index, f.path); player?.queued()
                             if (_ui.value.notice == LabRecovery.WEAK_LINE || _ui.value.notice == LabRecovery.RESETTING) set { it.copy(notice = null) }
                             LabLog.i("player", "sentence ${line.index} handed to the player")
+                            // A newer reply was waiting for this answer's first clip: it cuts in now (the clip plays on).
+                            if (pendingReply != null) cancelInFlight("a newer reply cuts in")
                         }
                     }
                 }
