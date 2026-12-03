@@ -1,0 +1,64 @@
+# Lab call: repeated-call startup and first-reply latency (investigation, 4 Dec)
+
+User request 4 Dec: find the real causes before any new optimisation. Nothing here is built. Each finding says whether it is a
+MEASUREMENT (phone log 4 Dec 01:21-01:34, Modal), a CODE OBSERVATION, or an ESTIMATE.
+
+## Measured (phone log, Modal, 4 Dec)
+| Step | Time | Kind |
+|---|---|---|
+| Modal cold start: first health timeout to "modal warm: ready" | about 3 min (01:21:23 to 01:24:22) | measured |
+| Cloudflare 530 / 1016 on the first health check | 01:21:26 | measured (Modal URL not resolving while it started or redeployed) |
+| Session reopened from the phone cache | 11 items reused, 0 to build; 5 filler clips reused, 3 rendered | measured |
+| `/session/open` | 8.8 s | measured |
+| Bucket upload as_is (1688 KB) / fixed (1127 KB) | 19.3 s / 2.2 s | measured |
+| Lab build after the uploads | 111 s | measured |
+| Session ready, total | 146 s | measured |
+| Cached greeting | none ("Gemini opens live") | measured |
+| Gemini Live `setupComplete` after the socket opened | 26.7 s (1st call), 27.1 s (2nd call) | measured |
+| First reply, first sentence on the phone | 16.1 s | measured |
+| Later replies, first sentence | 11.6, 21.1, 10.4, 13.3, 15.1, 13.0 s | measured |
+| Second call, same session, same 69-character reply | 0.87 s (all 3 clips from the clip cache) | measured |
+
+## Code observations and log observations
+1. Hanging up keeps the lab session: the 2nd call (01:31:37) used the same session `-X24m8`, with no new upload or build. On Colab
+   this is why repeated calls are fast.
+2. On Modal the session lives only in the container's memory and `/tmp`. When the container scales down (10 min idle) it is gone.
+   The next call reopens from the phone cache: face, idle loop, takes and voice_conds are reused, but the lab must rebuild what only
+   ever lived in its memory: the lip-sync bases (34-42 s each on the T4), the first avatar (31 s), the matte cache, the think clips,
+   and the voiced fillers whose exact looksAge changed. The log shows "removed 3 filler clips of another age": the looksAge had
+   changed, so those 3 were rendered again (correct under the exact-looksAge rule).
+3. Gemini Live takes about 27 s to answer `setupComplete` on both calls, after the call screen is up. That is the largest single
+   wait on a repeated call. The token from the Worker took 0.4-0.5 s, so the time is inside Gemini's setup. Cause not found yet
+   (candidates: the size of the system prompt with memory and summary, the model, the region). Needs a timed check.
+4. No cached greeting was available, so the call waits for Gemini's first turn, then a full lab render.
+5. Gemini produced turns 2-13 with "no mic speech yet": it kept talking without the user speaking (mic peaks 0.000-0.024). Each
+   new turn cut in on the one being rendered, so GPU work was thrown away. This needs checking with the user: was anyone speaking?
+6. BUG (code observation from the log): after a cut-in, the cancelled request (t5-dee2) was counted as a NETWORK failure, retried,
+   cancelled again, and the call fell back to the on-device call (01:31:14 "lab unavailable"). A cancel for a cut-in must not count
+   as a failure. Not fixed yet (waiting for approval, as asked).
+7. Framing: "scale 1.65 -> 2.40, face centre 66 %, LOWERED_TO_HIDE_EDGE": on this body crop the face ends low and at the scale cap.
+8. The first reply is slower than later ones mostly because it pays for Gemini's setup and the empty cached greeting. In this log it
+   did not wait behind background work (no prerender lines). The lab-side split (GPU queue, voice, MuseTalk, VAE, encode) needs the
+   `[speak] ... timing` lines from `modal app logs hauntspan-lab`, which were not read yet.
+
+## What could be restored instead of rebuilt (estimates unless stated)
+| Item | Where it lives now | Restore from the phone | Rebuild on the GPU |
+|---|---|---|---|
+| Face, idle loop, filler takes, voice_conds | phone cache | yes (done today, measured 8.8 s + 21.5 s of upload) | not needed |
+| Voiced filler clips at the exact looksAge | phone cache | yes when the age is unchanged | 3 rendered in the log (age changed) |
+| Lip-sync bases (raw 8 s loop per future) | lab memory and /tmp only | could be cached on the phone (an mp4, about 1-3 MB each, estimate) | 34-42 s each (measured on the T4) |
+| Avatar features (detect, parse, VAE latents) | lab GPU memory only | possible as a file, but it is face-derived data; needs the user's privacy decision | 31 s first future, 20 s second (T4, measured) |
+| Matte cache | lab memory | not worth it (rebuilt during the first line) | part of the first line |
+| Think clips | lab /tmp | yes (silent, small) | seconds |
+No face or voice data goes to a new cloud store or Volume without the user's separate approval.
+
+## Before and after plan (not approved, nothing built)
+| Problem | Now (measured) | Proposed change | Expected (estimate) |
+|---|---|---|---|
+| Gemini setup | 27 s every call | Open the Gemini socket while the lab session is being restored, not after; find why setup takes 27 s | up to -27 s on a repeated call |
+| Cut-in counted as failure | lab call lost | Treat a cut-in cancel as not a failure | no fallback |
+| Lab rebuild after scale-down | 111 s build | Cache lip-sync bases and think clips on the phone like the idle loop | about -80 s (2 bases) |
+| Avatar after scale-down | 31 s | Needs a privacy decision (face-derived features on the phone) | -31 s |
+| Cold start | about 3 min | Memory snapshots (separate plan, spec modal-lab-snapshots) | to be measured |
+| No cached greeting | full render | Check why none was cached that day | first reply plays at once |
+| Gemini talking with no user speech | GPU wasted on cut-ins | Check the mic and the prompt; do not answer non-speech | fewer renders |
