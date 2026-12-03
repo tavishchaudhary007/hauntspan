@@ -76,7 +76,6 @@ So after a cancel the GPU stops within one stage: usually under 20 s, at most ab
 ## Modal cost (prices read 4 Dec from third-party copies of modal.com/pricing; Modal's own page did not load here)
 - Our container: L4 $0.000222/s + 8 cores x $0.0000131/s + 32 GiB x $0.00000222/s = **about $0.000398/s ($0.024 a minute, $1.43 an
   hour)**, billed while the container is up, busy or idle, including model loading and the 10 min idle window.
-- Update 4 Dec: the idle window is now 2 min (`scaledown_window=120`, about $0.05 a scale-down); the 600 s in the table below read 120 s.
 - The 10 min idle window after the last request costs about **$0.24** every time the container scales down. It is often the largest
   item; it is kept as the user asked.
 - B = one full build in seconds (not measured end to end yet; BP-15 logs it). L = model loading at a cold start.
@@ -107,7 +106,7 @@ So after a cancel the GPU stops within one stage: usually under 20 s, at most ab
   to the full capsule (width and height with a spring, 320 ms). After 8 s it shrinks back to the compact pill (candle + phone icon)
   and stays until tapped or dismissed. Dismiss: swipe up or the close mark, it shrinks into a dot and fades (180 ms). Reduced
   motion: a fade only. Its size changes inside its own overlay layer only.
-- Tap: if `readyAt` is within the lab's keep time (Colab: the session's 15 min idle after ready; Modal: the 2 min scale-down, `scaledown_window=120` since 4 Dec), it
+- Tap: if `readyAt` is within the lab's keep time (Colab: the session's 15 min idle after ready; Modal: the 10 min scale-down), it
   navigates to Future Self in `Phase.LAB_CALL` with `LiveState.CONNECTING` on the stored session (the existing connecting screen).
   Otherwise it shows BP-8's question. The capsule itself never sends a request.
 - Suppressed: on the candle screen, during any call (`Phase.CALL` or `Phase.LAB_CALL`), in the background or locked (the

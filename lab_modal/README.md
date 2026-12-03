@@ -29,9 +29,8 @@ Future Self screen > **Call (Modal)**. The call corner shows "Modal". The first 
 ## Logs and cost
 
 `modal app logs hauntspan-lab` shows the lab's own lines (`[speak] ... timing {...}`, `[modal] models loaded in N s`).
-GPU seconds per call: Modal dashboard > the app > the function's calls (or Usage). The container stops 2 min after the last request
-(`scaledown_window=120`, user decision 4 Dec; was 600), and those 2 idle minutes are billed. When it stops, every session in it
-is gone: the next call starts cold and reopens from the phone's cache.
+GPU seconds per call: Modal dashboard > the app > the function's calls (or Usage). The container stops 10 min after the last request
+(`scaledown_window=600`), so idle costs nothing.
 
 ## Notes
 

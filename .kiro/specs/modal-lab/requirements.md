@@ -12,7 +12,7 @@ always-on copy of the same lab on Modal, reached through the Worker, and a secon
   ffmpeg, libgl1, libglib2.0-0, git; SAM, LivePortrait and MuseTalk at the notebook's pinned commits. The Colab lab uses no mmcv/mmdet/mmpose
   (MediaPipe face box), so one image and one class.
 - 1.3 GET `/warm` (token checked): returns `{"ready": true}` once the container is up and the models are loaded.
-- 1.4 L4 GPU, models loaded once per container in `@modal.enter()`, `scaledown_window=120` (user decision 4 Dec; was 600), `min_containers=0`, `max_containers=1`
+- 1.4 L4 GPU, models loaded once per container in `@modal.enter()`, `scaledown_window=600`, `min_containers=0`, `max_containers=1`
   (not 2: a session lives in one container's memory and /tmp; a second container would answer 404 for it), concurrent inputs on the
   one container. Memory snapshots off (models load into GPU memory; not tested with GPU snapshots).
 - 1.5 Weights in the Volume `hauntspan-weights`, filled once by `download_weights` (SAM, MediaPipe tasks, LivePortrait, MuseTalk, sd-vae,
