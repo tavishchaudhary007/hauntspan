@@ -32,7 +32,9 @@ object GhostConstants {
     const val QUIP_MID_BELOW = 0.75
 
     // Errors (BG-5)
-    const val NO_SURFACE_MS = 15_000L
+    const val NO_SURFACE_MS = 8_000L
+    /** Instant placement: how far in front of the phone the ghosts appear when no surface was found (metres). */
+    const val INSTANT_DISTANCE_M = 1.0f
     /** Mean camera brightness (0..255) below this is "too dark". */
     const val TOO_DARK_LUMA = 40f
 }

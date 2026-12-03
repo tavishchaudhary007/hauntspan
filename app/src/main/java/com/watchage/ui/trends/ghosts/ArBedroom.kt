@@ -31,6 +31,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
@@ -151,6 +155,18 @@ fun ArBedroom(
         placedAt = SystemClock.elapsedRealtime()
     }
 
+    /**
+     * User update 3 Dec: a tap (or "Place ghosts here", at the centre) puts the ghosts down on whatever is there: a found surface
+     * first, then a depth or feature point, then ARCore's instant placement about 1 m away, which needs no surface at all.
+     */
+    fun placeAt(frame: Frame, x: Float, y: Float): Boolean {
+        val hit = frame.hitTest(x, y).firstOrNull { it.isValid(depthPoint = true, point = true) }
+            ?: frame.hitTestInstantPlacement(x, y, GhostConstants.INSTANT_DISTANCE_M).firstOrNull()
+        val anchor = hit?.createAnchorOrNull() ?: return false
+        place(anchor)
+        return true
+    }
+
     Box(modifier.onSizeChanged { viewSize[0] = it.width.toFloat(); viewSize[1] = it.height.toFloat() }) {
         ARScene(
             modifier = Modifier.fillMaxSize(),
@@ -159,9 +175,13 @@ fun ArBedroom(
             view = view,
             modelLoader = modelLoader,
             collisionSystem = collisionSystem,
-            sessionConfiguration = { _, config ->
-                config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+            sessionConfiguration = { session, config ->
+                // User update 3 Dec: beds are soft and plain, so ARCore often finds no plane on them. Any surface counts, depth is used
+                // when the phone has it, and instant placement lets a tap (or the button) put the ghosts down at once.
+                config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
                 config.lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+                config.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
+                if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) config.depthMode = Config.DepthMode.AUTOMATIC
             },
             cameraNode = cameraNode,
             planeRenderer = placedAt == 0L,
@@ -202,10 +222,7 @@ fun ArBedroom(
                 onSingleTapConfirmed = { e, _ ->
                     val frame = frameRef[0] ?: return@rememberOnGestureListener
                     if (placedAt == 0L) {
-                        frame.hitTest(e.x, e.y)
-                            .firstOrNull { it.isValid(depthPoint = false, point = false) }
-                            ?.createAnchorOrNull()
-                            ?.let { place(it) }
+                        placeAt(frame, e.x, e.y)
                     } else if (ghosts.firstOrNull() != null) {
                         // Tap on a ghost: project each one to the screen and pick the front-most hit.
                         val cam = frame.camera
@@ -229,6 +246,16 @@ fun ArBedroom(
             )
         )
         val line = hint.text
+        // User update 3 Dec: one big button that always works, so the user never has to find a surface (instant placement).
+        if (placedAt == 0L) {
+            androidx.compose.material3.Button(
+                onClick = { frameRef[0]?.let { placeAt(it, viewSize[0] / 2f, viewSize[1] * 0.6f) } },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp).heightIn(min = 56.dp)
+                    .semantics { contentDescription = "Place ghosts here, in front of the camera" },
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xE6FFB04A), contentColor = Color(0xFF1A1020)),
+                shape = RoundedCornerShape(28.dp)
+            ) { Text("Place ghosts here", fontFamily = LabNotes, fontSize = 18.sp) }
+        }
         if (line != null) {
             Text(
                 line,

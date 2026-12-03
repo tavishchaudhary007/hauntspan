@@ -8,10 +8,10 @@ import java.util.Locale
 
 /** The words of the Bedroom Ghosts scene (spec bedroom-ghosts BG-3.7, BG-5, BG-6.4). */
 object GhostText {
-    const val COACH_MOVE = "Move your phone slowly over your bed."
-    const val COACH_TAP = "Tap your bed."
+    const val COACH_MOVE = "Point at your bed from about 1 m away and move the phone slowly from side to side."
+    const val COACH_TAP = "Tap your bed, or press Place ghosts here."
     const val TOO_DARK = "Even ghosts need some light. Turn a lamp on."
-    const val NO_SURFACE = "The bed is hiding. Try a well-lit spot with a patterned blanket."
+    const val NO_SURFACE = "Plain sheets are hard to see. Press Place ghosts here, or point at the pillow or the floor."
     const val TRACKING_LOST = "The ghosts lost you. Hold still for a moment."
     const val FRIENDLY = "Nothing haunted your bed for 14 nights. Rest easy."
 
