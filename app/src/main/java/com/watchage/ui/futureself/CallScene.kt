@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -421,9 +422,9 @@ internal fun EndCardContent(
     action: String?, reminderSet: Boolean, onRemind: (() -> Unit)?, onClose: () -> Unit
 ) {
     val a = looks[Timeline.AS_IS]; val b = looks[Timeline.FIXED]
-    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // User update 3 Dec: the title sits at the top (no spacer above it), so Close shows without scrolling.
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(24.dp))
         Text("The line goes quiet.", color = Color.White, fontFamily = MonsterDisplay, fontSize = 26.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOfNotNull(a?.let { it to faceA }, b?.let { it to faceB }).forEach { (look, face) ->

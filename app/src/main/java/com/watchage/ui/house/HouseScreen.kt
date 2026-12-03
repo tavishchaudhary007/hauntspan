@@ -3,7 +3,6 @@ package com.watchage.ui.house
 import com.watchage.ui.components.LocalBottomBarPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -143,10 +142,8 @@ fun HouseScreen(
             .onSizeChanged { pageH = it.height }
             .nestedScroll(pullToRefreshState.nestedScrollConnection)
     ) {
-        // User update 3 Dec: while the Ghost Doctor's reply (or its wait) is open, the page behind it is blurred, so the reply reads
-        // on frosted glass (Android 12+; older phones keep the dark scrim).
-        val overlay = state.ghostDoctorMessage != null || state.isLoadingGhost
-        Column(Modifier.fillMaxSize().then(if (overlay) Modifier.blur(20.dp) else Modifier).verticalScroll(pageScroll)) {
+        // The page behind the Ghost Doctor's reply is not blurred (user update 3 Dec: no blur outside the box for Consult).
+        Column(Modifier.fillMaxSize().verticalScroll(pageScroll)) {
             HauntedStage(
                 signals = if (firstRun) com.watchage.ui.house.stage.StageSignals() else state.stageSignals,
                 ageText = ageText,
