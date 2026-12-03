@@ -557,3 +557,29 @@ Rules kept: `/speak` NDJSON contract, word-timed motion, aged voice at the exact
 - Stitched Monster part card: the "Close" text button is gone; a cross (✕) in the top left corner closes the card (48 dp touch, read as "Close"); "Open in Breakdown" is centred. Nothing else on the card changed. Monster tests 38 pass. Not seen on a phone.
 - Future Self age (The Reckoning showed "Real age 35" and the call used 35): `FutureAges.today` took the age from the newest synced row, which can hold the health profile's age, while Home uses the age set in the app. The phone's settings hold a different app age and `future_lab_last_ages` showed `chronological: 35.0`. Now the app age (`CHRONOLOGICAL_AGE_KEY`, 10 to 110) wins, in the Future Self screen and in the background lab build; with none set the row's age is used as before. `FutureSelfTest` 32 pass (1 new). The lab cache keys use the exact age, so the next sync builds the right-age clips again once.
 - Colab notebook: the server (step 5) and cloudflared (step 6) start in their own process session, so stopping step 7 (the keep-alive loop) no longer stops them; step 6 keeps reading cloudflared's output so its pipe never fills and stalls the tunnel. Step 7 must still be stopped before 7b/7d (Colab runs one cell at a time).
+
+### 3 Dec: lab-call-speed baseline measured, and why the call still did not answer
+Baseline (cell 7d, Tesla T4, one 45-character sentence, every speed flag on except `overlap`, nothing else running):
+
+| Stage | Run 1 | Run 2 |
+|---|---|---|
+| tts | 5.1 s | 4.6 s |
+| age_voice | 0.3 s | 0.3 s |
+| motion (LivePortrait) | 13.5 s | 13.2 s |
+| lipsync (MuseTalk) | 17.2 s | 9.5 s |
+| composite | 5.0 s | 4.9 s |
+| total (first clip) | 41.7 s | 33.1 s |
+
+Biggest substages: `lp.warp_decode` 9.0 s, `mt.vae_decode` 4.9-6.2 s, `tts.t3` 3.1-3.6 s, `mt.parse` 4.7 s (first run), `comp.pack` 2.9 s. Face detection is 3 % (under the 25 % rule, so no GPU detector). Batch probe: unet/decode 16, VAE encode 16, face parse 32. Peak VRAM 11.5-13.7 GB of 15. The flags-off rows were not run, so the before/after per task is still not measured.
+
+Why the call did not answer (same Colab log and the phone's `LabCall` log, 15:24):
+1. The phone's background build opened a second lab session (`zOACDy`) next to the call's (`MZKfDq`) and prerendered chip answers in it. The yield of the first fix only looked at its own session, so during the call `tts` took 30 s instead of 5 and `motion` 28 s instead of 13; the call's setup took 558 s.
+2. One sentence needs 33-42 s even alone, and Gemini sent its next turn after 8-40 s. Each turn cancelled the line in progress (`a newer turn replaced it`), so nothing was ever finished.
+3. Dialling: Gemini 4 Live once took 70 s to fail before the retry on 3.8.
+
+Fixes:
+- Lab: the "call busy" check is now lab-wide (any session's call line holds back every session's prerender, and a new call line stops the running one at its next stage). Test `test_a_prerender_in_another_session_gives_way_too`. Lab suite 189 + 1 passed.
+- Phone: a Gemini turn that arrives while an answer is still being made now waits (only the newest one) and starts when that answer's clips are in; barge-in, chips, switches and hang-up still cancel at once, and the on-device fallback clears it.
+- Phone: no setup from Gemini 4 in 20 s (`SETUP_TIMEOUT_MS`) now moves to 3.8 straight away (reason `setup_timeout`); the old socket's late callbacks are ignored. `LiveSessionModelTest` 11 pass (2 new).
+- Phone: a lab that answers but is busy no longer gives the candlelight call: the "Lighting a candle..." screen waits up to 120 s (`/health` tried 3 times with 12 s each, session status every 3 s); only a lab that does not answer goes to the on-device call. Each reason is logged under `LabCall call:`.
+- Not verified: on the phone with Colab (APK installed on the phone, lab zip rebuilt, not run). A reply still takes about 35-45 s per sentence on a T4; that is the hardware, not a bug.
