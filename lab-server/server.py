@@ -272,6 +272,36 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         update_meta(s, "idle_life", tl, tr.meta())
         return clip
 
+    def lip_base(s: Session, tl: str) -> Path | None:
+        """The raw (not composited) 8 s generated idle loop of [tl] for idle_lipsync, made once per session from its face (the same
+        idle life as the idle clip: blinks, head, at the exact looks age's strength). None when this lab cannot make it."""
+        p = s.path(f"{tl}_lipbase.mp4")
+        if p.exists():
+            return p
+        face = s.path(f"{tl}_face.png")
+        if not face.exists() or not hasattr(models, "animate_track"):
+            return None
+        import aged_voice, life
+        age = s.ages.get(tl)
+        if age is None:
+            return None
+        st = aged_voice.strength(age, s.ages.get("chronological", age))
+        tr = life.track(IDLE_LOOP_S, life.FPS, _seed(clip_key(s.id, tl, "lipbase")), st, loop=True)
+        t0 = time.time()
+        gpu.submit(models.animate_track, face, tr, p).result()
+        print(f"[lipbase] {s.id[:6]} {tl}: idle loop for lip sync in {time.time() - t0:.1f} s", flush=True)
+        return p
+
+    def prepare_lip_bases(s: Session) -> None:
+        """idle_lipsync: make both futures' lip-sync loops right after setup, so the first line does not pay for them."""
+        if not flags.get("idle_lipsync"):
+            return
+        for tl in TIMELINES:
+            try:
+                lip_base(s, tl)
+            except Exception as e:     # noqa: BLE001 - made on the first line instead, or the word-timed path
+                print(f"[lipbase] {s.id[:6]} {tl}: skipped ({type(e).__name__})", flush=True)
+
     # ------------------------------------------------------------------ health
 
     @app.get("/health", dependencies=[Depends(auth)])
@@ -402,6 +432,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     s.clips[tl][name] = clip.name
                     step(f"fillers_{tl}")
                 render_think_clips(s, tl, idle, gpu, models)
+            prepare_lip_bases(s)
             s.stage, s.progress, s.done = "ready", 1.0, True
             start_warmup(s)
         except Exception as e:     # noqa: BLE001 - the phone only needs the stage that failed
@@ -667,6 +698,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     s.clips[tl][name] = clip.name
                     step(f"fillers_{tl}")
                 render_think_clips(s, tl, idle, gpu, models)
+            prepare_lip_bases(s)
             s.stage, s.progress, s.done = "ready", 1.0, True
             start_warmup(s)
             print(f"[cache] {s.id[:6]} ready in {time.time() - t0:.1f} s", flush=True)
@@ -903,6 +935,28 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         if not voice_ready:
             wav = make_voice(s, tl, text, key, progress, tag, raw_take, gpu)
         timing.mark("first_audio")        # SP-1: the voice (TTS and aged voice) is ready
+        # User decision 3 Dec (flag idle_lipsync, default on): lip sync over the future's generated idle loop instead of a new
+        # word-timed LivePortrait motion per sentence. Saves the motion stage (13-16 s of 33-42 s on a T4); the head keeps its idle
+        # life (blinks, small head moves), not motion timed to the words. Off = the word-timed path below, as before.
+        if flags.get("idle_lipsync"):
+            try:
+                base = lip_base(s, tl)
+                if base is not None:
+                    with s.lock:
+                        start = s.cursor.get(tl, 0.0)
+                        s.cursor[tl] = (start + models.duration(wav)) % IDLE_LOOP_S
+                    mark(progress, "lipsync", tag)
+                    person = gpu.submit(models.lipsync, base, start, wav, s.path(f"lip_{key}.mp4")).result()
+                    mark(progress, "composite", tag)
+                    clip = gpu.submit(models.composite, person, wav, out).result()
+                    person.unlink(missing_ok=True)
+                    return clip
+            except SpeakCancelled:
+                raise
+            except Exception as e:     # noqa: BLE001 - the word-timed path below
+                traceback.print_exc()
+                _note("idle-lipsync", e)
+                print(f"[fallback] {tag} idle lip sync failed ({type(e).__name__}): word-timed motion instead", flush=True)
         if idle_life_on() and hasattr(models, "animate_track"):
             try:
                 return render_with_life(s, tl, text, key, wav, out, progress, tag)

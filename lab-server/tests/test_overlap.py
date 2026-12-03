@@ -68,10 +68,12 @@ def setup_and_reset(c, models):
 
 
 def test_it_is_off_by_default_so_the_second_voice_waits_for_the_first_sentence_to_finish(tmp_path):
+    """Since 3 Dec the default is on (user decision); off still gives the old order."""
     models = Ordered()
     with TestClient(make(tmp_path, models)) as c:
         sid = setup_and_reset(c, models)
-        assert flags.get("overlap") is False
+        assert flags.get("overlap") is True
+        flags.update({"overlap": False})
         lines = speak_two(c, sid)
         assert [x["lipsync"] for x in lines if "index" in x] == [True, True]
         ev = models.events
