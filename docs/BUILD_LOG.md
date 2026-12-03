@@ -508,3 +508,32 @@ Today the opening is Gemini's reply to `CONNECTED`: a Gemini turn, then each sen
 - Tests: `ChipCacheTest` (8): found for same age/question/versions; other age, question, version or future never; changed text is a new clip; half-stored never plays; voice/idle drops it and a take does not; evict and wipe; safe file names and kinds; the `/script` request has only engine numbers. With `LabCacheTest` (15) and `GreetingCacheTest` (9): all pass, app compiles.
 - Before and after seconds: not measured. Read in the log: `chip: <future>: chip 0 stored (...)` after a sync and `chip: playing the cached chip answer` on a tap; before = Gemini turn + live render (about 40 s or more), after = time to first sound.
 - Not verified: Gemini's lines in the persona's voice, the lab rendering them in the build session, and the tap on a phone (needs Android; the controller wiring is compiled, not unit-tested).
+
+### 3 Dec: lab-call-speed task 11e (silent thinking clips; lab flag `think_clips`, default on)
+- Lab: after the four fillers of each future, `render_think_clips` cuts three 2.5 s silent clips (`think_0..2`) from different places of that future's idle clip, with the same cheap ffmpeg cut the nod uses (face and idle only, no voice, so no age in them). They are listed with the other clips of the build and of a cached-bucket open. It never fails a build: a short idle clip (under 3 s), a failed cut or the flag off gives no thinking clips and a log line `[think] ...`. Today's clips are untouched. This is a plain cut of the idle loop, not a new look-down or sigh motion (that would need new motion work and a GPU to judge); say so if you want it.
+- Phone: `Clip.Think`, and `PlaybackPlanner` plays up to 3 of them (`MAX_THINKS`) only after the two fillers while the answer is still pending, never instead of a filler. `MAX_FILLERS` stays 2. An answer clip cuts from a thinking clip at once (`answer()` and `LabPlayer.queued()`), barge-in goes to idle, a thinking clip never counts as speaker sound for the echo guard. They are saved in the session clip cache as `think_<n>_<future>` like the fillers; they are not kept in the long-term phone cache (they come with each session build, which already downloads the fillers).
+- Tests: lab `tests/test_think_clips.py` (3): three clips per future inside the idle clip and the fillers unchanged; flag off or a short idle clip gives none; a failed cut never fails the build. Lab suite 187 passed (one run before that showed `test_prerender::test_a_voice_over_fallback_is_not_reported_as_synced` failing once; it passed on the next two runs, a timing flake under load, not looked into further). App `ThinkClipTest` (5): order after two fillers and stop after three; no thinks equals today; an answer cuts at once; none after a complete answer and counted per turn; barge-in. `LabStuckFillerTest` 10, `LabNoAnswerTest` 11, `LabCacheTest` 15, `ChipCacheTest` 8 and `FutureSelfTest` 31 pass.
+- Before and after seconds: not measured; the gain is felt, not timed (the face keeps moving while it waits). To check on the phone: ask a question that is not a chip and watch `LabCall` for `filler (1 of 2)`, `filler (2 of 2)` and then a thinking clip before the answer.
+- Not verified: how the cut looks on a real idle clip (a visible jump back to idle is possible, as with the nod), and the player on a phone.
+
+### 3 Dec: lab-call-speed final summary (task 12): per-stage before and after
+Nothing below was measured. The baseline needs Colab with a T4 and the phone; the user said they will run it. "Before" is today's code with every flag off. Fill the numbers from cell 7d (`FLAGS`, `LABEL`, `RUNS`) and the `[speak] ... timing {json}` lines.
+
+| # | Stage | Flag or switch | Before | After | Cell 7d / where to read | Default |
+|---|---|---|---|---|---|---|
+| 1 | Baseline | none | not measured | n/a | cell 7d, all flags off, `LABEL="baseline"` | n/a |
+| 2 | Warm-up line | built in (`/health.warmup`) | not measured | not measured | first sentence time after a fresh session | on |
+| 3 | LivePortrait source reuse | `source_cache` | not measured | not measured | `FLAGS={"source_cache": False}` vs True; `CHECK="source_cache"` | on |
+| 4 | Detection and parsing | `fast_prep`, `fast_detect` | not measured | not measured | rows `mt.prep`, `mt.detect`; box difference line in `/selfcheck` | on |
+| 5 | Bigger batches | `/batches` probe | not measured | not measured | `BATCHES` in cell 7d | on |
+| 6 | Chatterbox fp16 | `fp16` | not measured | not measured | `CHECK="fp16"`, row `tts` | on |
+| 7 | Shorter replies | prompt rule `LAB_LENGTH_RULE` | not measured | not measured | words per reply in `[speak]` lines | on |
+| 8 | Greeting cache | phone cache | 40 s or more to first sound, not measured | not measured | `greeting:` lines in `LabCall` | on |
+| 9 | NVENC / one encode fewer | `nvenc`, `mux_copy` | not measured | not measured | `[encoder]` line; rows `comp.encode`, `mt.mux` | on if present |
+| 10 | Overlap | `overlap` | not measured | not measured | `overlap_off` vs `overlap_on`, keep only if 10 % or better | OFF |
+| 11a-d | Chip answers (Gemini text, rendered ahead) | Worker `/script`, no app flag | not measured | not measured | `chip:` lines after a sync; `chip: playing the cached chip answer` | on once the Worker is pasted |
+| 11e | Thinking clips | `think_clips` | not measured | not measured | `[think]` lines; `LabCall` shows filler 1, filler 2, then a thinking clip | on |
+
+What was run: lab suite 187 passed; Worker test 31 passed; app tests for chips, thinking clips, cache, no-answer, stuck-filler and FutureSelf all passed; secret scan 0 hits on every commit; debug APK and lab zip rebuilt.
+What was not: any GPU run, any phone run, any real Gemini line, any real Colab NVENC, any look check of the lip sync or the composite after these changes.
+Rules kept: `/speak` NDJSON contract, word-timed motion, aged voice at the exact looks age, filler limit 2, call UI, other screens, Ghost Doctor, under-18 and consent rules, on-device fallback, and the failure-path fallbacks are as before. The Modal lab is a separate spec. Nothing was pushed.
