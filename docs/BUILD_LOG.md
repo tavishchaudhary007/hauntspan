@@ -686,3 +686,16 @@ No GPU on this PC, so these are built as flags that are all OFF by default, with
 - **Task 16, matte cache (`matte`):** 77 frames over a 50-frame loop. Mean matte difference 0.00035 (median), 0.00046 (worst frame); at most 0.049 % of pixels differ by more than 0.1. Cached mattes take 15.4 MB of RAM per loop. Side-by-side pictures were written; the user's visual check is pending.
 - **Task 16, GPU pack (`pack`):** 25 frames, CPU 0.595 s, GPU 0.152 s (4x faster, about 2 s off a 111-frame line). Matte half: max 1 level. Colour half: max 52, mean 0.40, 0.46 % of pixels over 8 levels, probably at the person's edge from the different area resize. The check now also reports the difference where the matte shows the colour (`colour_diff_visible`); the GPU pack stays off until that is small.
 - **Pipeline (`pipeline`):** not run yet.
+- **Pipeline (`pipeline`, 4 Dec):** one 4.27 s sentence (106 frames), lip sync plus pack and encode only (no voice), median of 3 warm runs. Each row against the one before it:
+
+| Config | Median | Change | Peak VRAM | Pixels vs "video (now)" |
+|---|---|---|---|---|
+| video (now) | 17.0 s | | 10.99 GB | |
+| + frame queue | 16.5 s | -0.5 s (3 %) | 10.18 GB | mean 0.65, 0.82 % over 8 (the old path's mp4v step is gone) |
+| + overlap | 16.2 s | -0.35 s (2 %) | 10.19 GB | same |
+| + matte cache | 14.2 s | -2.0 s (12 %) | 10.19 GB | mean 0.66, 0.82 % over 8 |
+| + GPU pack | 12.9 s | -1.35 s (9.5 %) | 10.19 GB | mean 0.73, 1.15 % over 8 |
+
+  Altogether 17.0 to 12.9 s (-24 %). Process RAM 7.8 GB in every config. The pixel numbers compare with the old path, which itself went through a lossy mp4v file, so part of the difference is that file's loss, not a new error.
+- Decisions: `frame_queue` is ON by default now (faster, 0.8 GB less VRAM, one lossy step fewer). `overlap_composite` stays OFF (2 %, under the spec's 10 % rule; the T4 has 2 CPUs). `matte_cache` waits for the user's look at the side-by-side pictures (the numbers are tiny). `gpu_pack` waits for the new visible-colour check and a look. `vae_fast` stays off. Lab tests 211 pass.
+- Cost: lip sync and compositing per sentence would go from 17.0 to about 12.9 GPU-container seconds (-24 %) with all of them, so Modal's billed seconds per line drop by about the same share. The Modal price was not re-checked.

@@ -20,7 +20,7 @@ _DEFAULTS: dict[str, tuple[str, bool]] = {
     "vae_fast": ("LAB_VAE_FAST", False),            # task 15: VAE decode split into decode and copy, with the options in LAB_VAE_OPTS (off until measured)
     "matte_cache": ("LAB_MATTE_CACHE", False),      # task 16: the cut-out matte of each idle-loop frame made once, not per line (off until compared)
     "gpu_pack": ("LAB_GPU_PACK", False),            # task 16: resize, blur and pack the frames on the GPU (off until compared)
-    "frame_queue": ("LAB_FRAME_QUEUE", False),      # task 17: lip-sync frames go to the compositor in memory, no intermediate video
+    "frame_queue": ("LAB_FRAME_QUEUE", True),       # task 17: lip-sync frames go to the compositor in memory, no intermediate video (on 4 Dec: -0.5 s, -0.8 GB VRAM, one lossy step fewer)
     "overlap_composite": ("LAB_OVERLAP_COMPOSITE", False),   # task 18: the compositor works on finished frames while MuseTalk makes the next batch
     "think_clips": ("LAB_THINK_CLIPS", True),      # a few silent "thinking" clips per future, played after the fillers while an answer renders
 }

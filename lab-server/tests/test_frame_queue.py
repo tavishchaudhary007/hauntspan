@@ -36,15 +36,16 @@ def make(tmp_path, models, **fl):
     return TestClient(create_app(models, SessionStore(tmp_path / "s"), TOKEN, sentence_timeout=30.0))
 
 
-def test_every_new_option_is_off_by_default():
+def test_only_the_frame_queue_is_on_by_default():
     flags.reset()
     snap = flags.snapshot()
-    assert not any(snap[k] for k in ("vae_fast", "matte_cache", "gpu_pack", "frame_queue", "overlap_composite"))
+    assert snap["frame_queue"] is True        # measured 4 Dec: faster, less VRAM, one lossy step fewer
+    assert not any(snap[k] for k in ("vae_fast", "matte_cache", "gpu_pack", "overlap_composite"))
 
 
 def test_flag_off_uses_the_video_path(tmp_path):
     m = Packed()
-    c = make(tmp_path, m)
+    c = make(tmp_path, m, frame_queue=False)
     sid, _ = ready(c)
     lines = speak(c, sid, "Plain line.", "fq-1")
     assert lines[0]["url"] and lines[0]["lipsync"] is True
