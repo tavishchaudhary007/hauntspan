@@ -12,21 +12,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.rotary.onRotaryScrollEvent
-import com.watchage.wear.shared.WatchRoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +24,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -56,6 +43,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
+import androidx.wear.compose.material.SwipeToDismissBox
+import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.remote.interactions.RemoteActivityHelper
 import com.watchage.wear.shared.WatchSummary
 import kotlinx.coroutines.launch
@@ -86,15 +75,15 @@ private fun ageShadow(ambient: Bitmap): ImageBitmap {
 }
 
 /**
- * The watch app (spec wear WR-3): the pumpkin full screen on black, bobbing and flickering like the
- * phone, with the range and ghost count below. Tap opens the phone app's Home.
+ * The watch app (spec wear WR-3, round-rooms): the pumpkin page, then the nine rooms in a round list; a room opens its detail.
+ * Tap the pumpkin to open the phone app's Home.
  */
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch { SummaryListenerService.pullLatest(applicationContext) }
-        setContent { MaterialTheme { PumpkinScreen(onTap = ::openPhone) } }
+        setContent { MaterialTheme { HauntApp(onOpenPhone = ::openPhone) } }
     }
 
     private fun openPhone() {
@@ -108,10 +97,33 @@ private fun animationsOff(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 }.getOrDefault(false)
 
+/**
+ * The app's two screens (spec wear round-rooms): the house list (the pumpkin page, then the rooms) and a room's detail over it. The
+ * list's scroll state lives here, so swiping a detail away returns to the same place.
+ */
 @Composable
-private fun PumpkinScreen(onTap: () -> Unit) {
+private fun HauntApp(onOpenPhone: () -> Unit) {
     val context = LocalContext.current
     val snap by SummaryStore.flow(context).collectAsState()
+    val summary = snap?.summary
+    val listState = rememberScalingLazyListState(initialCenterItemIndex = 0)
+    var open by rememberSaveable { mutableIntStateOf(-1) }
+    val room = summary?.rooms?.getOrNull(open)
+    val now = System.currentTimeMillis()
+    val list: @Composable () -> Unit = { HouseList(summary, now, listState, onOpenRoom = { open = it }) { PumpkinPage(snap, onOpenPhone) } }
+    if (room == null || summary == null) {
+        list()
+    } else {
+        SwipeToDismissBox(onDismissed = { open = -1 }, backgroundKey = "house", contentKey = "room-$open") { isBackground ->
+            if (isBackground) list() else RoomDetail(room, summary, now, onOpenPhone)
+        }
+    }
+}
+
+/** The pumpkin full screen on black, bobbing, with only the age flickering (unchanged; spec wear WR-3). Tap opens the phone's Home. */
+@Composable
+private fun PumpkinPage(snap: SummaryStore.Snapshot?, onTap: () -> Unit) {
+    val context = LocalContext.current
     val summary = snap?.summary
     val still = remember { animationsOff(context) }
     val flicker = remember(summary?.badNight) { WatchFlicker(FLICKER_SEED, summary?.badNight == true) }
@@ -132,21 +144,8 @@ private fun PumpkinScreen(onTap: () -> Unit) {
     val bobPx = with(LocalDensity.current) { BOB_DP.dp.toPx() }
     val lift = if (still) 0f else (sin(timeMs / BOB_PERIOD_MS * 2 * PI).toFloat() * 0.5f + 0.5f)
 
-    val rooms = summary?.rooms.orEmpty()
-    val listState = rememberLazyListState()
-    val crown = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { runCatching { crown.requestFocus() } }
-
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().background(Color.Black)
-            .onRotaryScrollEvent { e -> scope.launch { listState.scrollBy(e.verticalScrollPixels) }; true }
-            .focusRequester(crown).focusable()
-    ) {
-      item {
-        Box(
-        Modifier.fillParentMaxSize().background(Color.Black).clickable(onClick = onTap),
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onTap),
         contentAlignment = Alignment.Center
     ) {
         val pumpkin = snap?.pumpkin
@@ -181,38 +180,6 @@ private fun PumpkinScreen(onTap: () -> Unit) {
                     Text(summary.ghostText(), color = Dim, fontSize = 11.sp)
                 }
             }
-        }
-    }
-      }
-      if (rooms.isNotEmpty()) {
-          item { Text("THE NINE ROOMS", color = Dim, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)) }
-          items(rooms) { RoomRow(it, onTap) }
-          item { Spacer(Modifier.height(36.dp)) }
-      }
-    }
-}
-
-private val GoodColor = Color(0xFF6FCF97)
-private val OkayColor = Color(0xFFF2C94C)
-private val BadColor = Color(0xFFEB5757)
-
-/** One room, the full width of the screen: room and state on top, metric, value and years below. Colour is never alone: the state has words. */
-@Composable
-private fun RoomRow(r: WatchRoom, onTap: () -> Unit) {
-    val (color, label) = when (r.state) { 0 -> GoodColor to "On target"; 2 -> BadColor to "Costing years"; else -> OkayColor to "Watch it" }
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 3.dp)
-            .background(Color(0xFF14101C), RoundedCornerShape(12.dp)).clickable(onClick = onTap).padding(horizontal = 12.dp, vertical = 7.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(r.room.uppercase(), color = Dim, fontSize = 9.sp, maxLines = 1)
-            Text(label, color = color, fontSize = 9.sp, maxLines = 1)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(r.name, color = Color.White, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
-            Text(r.value, color = Color.White, fontSize = 12.sp, maxLines = 1)
-            Spacer(Modifier.width(8.dp))
-            Text(r.change, color = color, fontSize = 12.sp, maxLines = 1)
         }
     }
 }

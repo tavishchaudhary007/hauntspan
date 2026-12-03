@@ -49,7 +49,10 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.wear.compose.material)
     implementation(libs.wear.compose.foundation)
-
+    // Spec wear round-rooms RR-7: Wear preview annotations and the Compose preview tooling (watch module only, existing versions).
+    implementation(libs.wear.compose.ui.tooling)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.play.services.wearable)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
