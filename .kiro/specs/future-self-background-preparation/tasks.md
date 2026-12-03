@@ -1,9 +1,10 @@
 # Tasks (future-self-background-preparation), revised 4 Dec, waiting for approval
 
 - [ ] 0. Agree the button placement (A: under the progress line; B: top right) and the capsule design with the user.
-- [ ] 1. Lab: `Session.cancel`, checks before every GPU stage, wipe sets the flag, grace (180 s without a poll) and deadline
-      (`PREP_DEADLINE_S`, 900 s until measured) while building, `[setup] ready in` and `cancelled` log lines; tests (cancel stops
-      at the next stage, grace, deadline, a finished session keeps its 15 min idle, extras cancelled).
+- [x] 1. Lab (4 Dec): the GPU pool refuses work of a wiped session (`GuardedPool`), checks at the start and end of each build, wipe
+      marks the session first, grace (180 s without a poll) and deadline (900 s until measured) while building, `[setup] ready in` (with
+      the longest poll gap) and `cancelled` (with the measured latency) log lines. Tests `test_prep_cancel.py` (6); lab suite 218 pass.
+      Not measured on a GPU yet: real cancellation latency, real poll gaps.
 - [ ] 2. Measure 3 normal builds per lab (Colab, Modal) from the new log line; set `PREP_DEADLINE_S` = 2 x the slowest; BUILD_LOG.
 - [ ] 3. `PrepareStore` and `PrepareWorker` (upload once, poll every 10 s while building only, download, validate, announce once,
       expired without rebuild, capped network retries, cancel through `DELETE /lab/session/<id>`, exit-reason check); unit tests for

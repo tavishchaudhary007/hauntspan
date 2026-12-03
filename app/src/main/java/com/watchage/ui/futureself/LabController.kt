@@ -667,13 +667,24 @@ class LabController(
     }
 
     @Volatile private var firstTextAt = 0L
+    @Volatile private var firstSentenceAt = 0L
+    private val SENTENCE_END = Regex("[.!?\u2026][\"')\\]]*\\s")
 
     private val events = object : LiveEvents {
         override fun onModel(model: String, fallbackReason: String?) =
             LabLog.i("gemini", if (fallbackReason == null) "model $model" else "fallback to $model: $fallbackReason")
         override fun onState(state: LiveState) = set { it.copy(callState = state) }
         override fun onCaption(fromUser: Boolean, text: String) = caption(fromUser, text)
-        override fun onText(text: String) { synchronized(reply) { if (reply.isEmpty()) firstTextAt = SystemClock.elapsedRealtime(); reply.append(text) } }
+        override fun onText(text: String) {
+            synchronized(reply) {
+                val now = SystemClock.elapsedRealtime()
+                if (reply.isEmpty()) firstTextAt = now
+                reply.append(text)
+                // Task 19: when the first sentence is complete (an end mark followed by more text or a space), which is when the
+                // lab could start on it if sentences were sent as they arrive.
+                if (firstSentenceAt == 0L && SENTENCE_END.containsMatchIn(reply)) firstSentenceAt = now
+            }
+        }
         override fun onSetupComplete(model: String, ms: Long) = LabLog.i("gemini", "setupComplete ${ms} ms after the socket opened ($model)")
         override fun onTurnComplete() {
             val text = synchronized(reply) { reply.toString().also { reply.setLength(0) } }.trim()
@@ -688,8 +699,10 @@ class LabController(
             // Task 19 (lab-call-speed, log only): Gemini's gap after the user stops talking, to its first text and to the whole
             // reply (the lab gets the reply only when the turn is complete). Counted only when the turn follows a speech end.
             val first = firstTextAt; firstTextAt = 0L
+            val sentence = firstSentenceAt.takeIf { it != 0L } ?: now; firstSentenceAt = 0L
             if (text.isNotEmpty() && !userSpeaking && last != 0L && first >= last) {
-                LabLog.i("timing", "gemini gap: first text ${first - last} ms, whole reply ${now - last} ms after the user stopped (turn $gturn)")
+                LabLog.i("timing", "gemini gap: first text ${first - last} ms, first sentence ${sentence - last} ms, whole reply ${now - last} ms " +
+                    "after the user stopped; sending the first sentence early would save ${now - sentence} ms (turn $gturn)")
             }
             if (text.isEmpty()) { scope.launch { emptyScript() }; return }
             // Fix 3 Dec: a T4 needs 33-42 s for one sentence, and Gemini's next turn often came sooner, so each turn cancelled the

@@ -736,3 +736,32 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 - **Modal price** (modal.com/pricing did not load here; rates from copies of it checked Nov 2026: [dailytech.ai](https://dailytech.ai/serverless-gpu-pricing/), [dev.to](https://dev.to/viswaretas_kotra/how-does-modal-pricing-work-for-training-and-fine-tuning-4k96)): L4 $0.000222/s, CPU $0.0000131 per physical core-second, memory $0.00000222 per GiB-second. Our container (8 cores, 32 GiB) is about **$0.000398/s, $1.43 an hour**, billed while it is up, idle included.
 - Per sentence, if the L4 is as fast as the T4: about $0.0072 (18 s) against $0.0088 (22 s) before. The 10 min idle window after the last request is about $0.24 per scale-down, the largest single item of a short call.
 - **Not measured:** Modal billed seconds (needs the Modal usage page after a deployed call) and L4 stage times. Modal has not been redeployed with round 2 yet (`modal deploy lab_modal/app.py`), and its overlap check is still to run.
+
+### 4 Dec: background preparation task 1 (lab cancel, grace, deadline)
+- User approval with conditions (spec BP-28 to BP-30). Lab only; the phone side is not built yet.
+- `server.GuardedPool` (the GPU pool): `store.on_wipe` marks a session's folder first; any GPU task whose Path arguments lie in a marked folder raises `Cancelled` when its turn comes. So `DELETE /session/<id>`, `/session/close`, `DELETE /data`, the grace period, the deadline and the TTL all stop a running build after the stage in progress, and its queued fillers, think clips, lip-sync bases, avatars, warm-up line and prerenders never reach the GPU. The background avatar also stops within one piece.
+- `SessionStore.sweep` while building: no status poll (`GET /setup|/build/<id>`, `/status`) for `PREP_GRACE_S` = 180 s cancels (reason `grace`); a build past `PREP_DEADLINE_S` = 900 s cancels (`deadline`). The 15 min idle rule applies only once the build has ended; the 2 h TTL always. Env overrides for both.
+- Logs: `[setup] <sid> ready in <s> s, longest poll gap <s> s` and `[setup] <sid> cancelled (<why>) <s> s into the build, stopped <s> s after the cancel, at <stage>`.
+- Tests: `test_prep_cancel.py` 6 pass (DELETE stops after the running stage and nothing later runs; queued work of a cancelled session never runs, a similarly named session still does; grace; polling keeps a build alive and logs the gap; deadline; a finished session keeps the idle rule). Lab suite 218 pass.
+- Note: until the phone's background job ships, leaving the candle screen for over 3 min now cancels a build (it used to finish and wait 15 min).
+- Not measured: real cancellation latency and poll gaps on Colab and Modal (need the zip upload and the deploy).
+
+### 4 Dec: task 19 measures the first complete sentence
+- The `gemini gap` line now also gives `first sentence <ms>` (the first end mark followed by more text) and `sending the first sentence early would save <ms>` (whole reply minus first sentence), the real possible saving since the lab gets the reply only at turn end. Log only. APK built, not installed (no phone connected).
+
+### 4 Dec: Modal price checked on modal.com/pricing, and the idle window
+- Official page read 4 Dec: CPU $0.00003942 per physical core-second and memory $0.00000667 per GiB-second for Sandboxes, which the page says are 3x list. So the list rates are $0.0000131 and $0.00000222, as used above. The L4 rate is in a table the page builds with script, so it could not be read here; $0.000222/s is from the copies cited above. Region pinning (1.15-1.75x) and non-preemptible (3x) are not used by `lab_modal/app.py`.
+- Idle window (`scaledown_window`, now 600 s; not changed). At $0.000398/s:
+
+| Window | Idle cost per scale-down | Saved vs 600 s |
+|---|---|---|
+| 600 s | $0.239 | |
+| 300 s | $0.119 | $0.12 |
+| 120 s | $0.048 | $0.19 |
+| 60 s | $0.024 | $0.21 |
+
+- What a missed window costs: a cold start (container + model load L, not measured yet: `[modal] models loaded in N s`) and the lost in-memory session, avatars, mattes and voice. The phone reopens from its cache and the lab rebuilds the fillers, lip-sync bases (34-42 s each) and the first avatar (31 s): about 2-3 min of GPU on the T4 ($0.05-0.07) plus L, and the user waits that long on the candle.
+- Rule of thumb: a shorter window pays when fewer than about 1 in 2 visits (5 min) or 1 in 3 (2 min) come back inside the old window. Switching futures inside a call never idles the container. Proposal once L is measured: 5 min (saves $0.12 a visit, keeps a quick return after hanging up). Waiting for the user's decision.
+
+### 4 Dec: why the Modal call showed only "Lighting a candle..."
+- That screen is `Phase.LOADING`: the app is waiting for the Modal lab to answer at all (container start plus model load, up to 6 min, `MODAL_WAIT_MS`), or for its session to report. During a cold start the lab cannot report progress, so the screen has no bar. The progress bar appears once the lab answers and the setup or build runs.

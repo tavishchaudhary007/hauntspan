@@ -107,3 +107,22 @@ User request 4 Dec, revised 4 Dec (cost controls, in-app ready capsule). Plan on
 - BP-26 Consent and the under-18 rule: an under-18 refusal ends the job, deletes the take, and the app shows the existing message; the
   notification says only "Open Hauntspan".
 - BP-27 The rendering quality, the real and on-device call UI, the `/speak` contract, Ghost Doctor and other screens.
+
+## Approval conditions (user, 4 Dec)
+- BP-28 Approved: cancellation, grace, deadline and no automatic rebuild. Safeguards:
+  - "Continue in background" lets the build go on after a swipe; without it a swipe cancels when detected (BP-6).
+  - Cancel stops the real server work. A lab test proves `DELETE /session/<id>` stops the running build after its stage and that its
+    queued GPU work (fillers, think clips, lip-sync bases, avatars, warm-up, prerenders) never runs.
+  - The grace period must not cancel a real build because Android delays polling: the lab logs the longest poll gap of every build
+    (`[setup] <sid> ready in <s> s, longest poll gap <s> s`), and the phone test (task 8) includes Doze and a locked phone for 10 min.
+    If any normal build shows a gap over 90 s, the grace period is raised before the phone side ships.
+  - Cancellation latency is measured, not assumed: `[setup] <sid> cancelled (<why>) <s> s into the build, stopped <s> s after the
+    cancel, at <stage>`.
+  - Whether polling lengthens Modal's container life is measured on Modal (the usage page against the lab log), not assumed.
+  - No duplicate uploads, builds or jobs; privacy, deletion and consent rules unchanged.
+- BP-29 Second future (investigate only, show before building): making the second future's fillers, think clips and lip-sync base
+  after the first future is ready. Switching futures must never fail or start another expensive build: until the second future is
+  callable, the switch waits with a short line instead.
+- BP-30 Ready capsule: approved placement and behaviour, subject to the final visual comparison. A tap on the capsule opens the
+  connecting call screen and starts the call (the user's tap is the action). Preparation finishing never starts a call. "Ready" only
+  when the selected future is callable. An expired session asks before any new build.

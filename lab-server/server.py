@@ -163,6 +163,52 @@ def render_think_clips(s: Session, tl: str, idle: Path, gpu, models) -> None:
 MIN_AGE = 18.0
 
 
+class Cancelled(Exception):
+    """The session was wiped: its GPU work stops (spec future-self-background-preparation BP-16)."""
+
+
+class GuardedPool(timing.CtxPool):
+    """The GPU pool. A task whose Path arguments lie in a wiped session's folder raises [Cancelled] when its turn comes instead of
+    running, so a cancelled build stops after the stage in progress (a running stage cannot be stopped half way) and its queued
+    work (fillers, think clips, lip-sync bases, avatars, the warm-up line, prerenders) never reaches the GPU."""
+
+    KEEP = 500
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._cancelled: dict[str, float] = {}       # session folder -> when it was cancelled
+        self._lock = threading.Lock()
+
+    def cancel_root(self, root) -> None:
+        with self._lock:
+            self._cancelled[str(root)] = time.time()
+            while len(self._cancelled) > self.KEEP:
+                self._cancelled.pop(next(iter(self._cancelled)))
+
+    def cancelled_at(self, root) -> float | None:
+        with self._lock:
+            return self._cancelled.get(str(root))
+
+    def _hit(self, args) -> str | None:
+        with self._lock:
+            roots = list(self._cancelled)
+        for x in args:
+            if isinstance(x, Path):
+                p = str(x)
+                for r in roots:
+                    if p == r or p.startswith(r + os.sep) or p.startswith(r + "/"):
+                        return r
+        return None
+
+    def submit(self, fn, /, *args, **kwargs):
+        def guarded(*a, **kw):
+            r = self._hit(list(a) + list(kw.values()))
+            if r is not None:
+                raise Cancelled(Path(r).name[:6])
+            return fn(*a, **kw)
+        return super().submit(guarded, *args, **kwargs)
+
+
 def status_stage(s: Session) -> str:
     """The loading screen's stage: aging, voice, motion, fillers or done (FSV2-5.2)."""
     if s.done:
@@ -222,7 +268,10 @@ class PrerenderRequest(BaseModel):
 def create_app(models: Models, store: SessionStore, token: str, sentence_timeout: float = SENTENCE_TIMEOUT_S) -> FastAPI:
     app = FastAPI(title="Hauntspan lab", docs_url=None, redoc_url=None, openapi_url=None)
     # One GPU: model work runs on a single worker so jobs never fight for memory.
-    gpu = timing.CtxPool(max_workers=1, thread_name_prefix="gpu")
+    gpu = GuardedPool(max_workers=1, thread_name_prefix="gpu")
+    # Spec future-self-background-preparation BP-16: a wiped session (DELETE, close, /data, grace, deadline, expiry) is marked
+    # first, so its running build stops before its next GPU stage and its queued GPU work never runs.
+    store.on_wipe.append(gpu.cancel_root)
     # Task 14: a wiped session (close, 15 min idle, expiry, deletion) drops its avatars from memory too.
     store.on_wipe.append(lambda root: getattr(models, "forget_avatars", lambda r: 0)(str(root) + os.sep))
     # CPU work (the parselmouth ageing) runs here, so the GPU queue is never held by it (spec lab-call-phone-cache PC-5).
@@ -330,7 +379,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             if base is None:
                 return "no-base"
             def stop() -> bool:
-                if not s.root.exists():
+                if not s.root.exists() or gpu.cancelled_at(s.root) is not None:
                     return True
                 if background:
                     with calls_lock:
@@ -356,6 +405,9 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                 continue
             try:
                 res = prepare_avatar(s, tl, background=True)
+            except Cancelled:
+                print(f"[avatar] {s.id[:6]} {tl}: stopped, the session was cancelled", flush=True)
+                return
             except Exception as e:     # noqa: BLE001 - the first line makes it instead
                 fails += 1
                 print(f"[avatar] {s.id[:6]} {tl}: failed ({type(e).__name__}){', giving up' if fails > 1 else ', one retry'}", flush=True)
@@ -474,8 +526,30 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                 out.write(chunk)
         return dest
 
+    def check_cancel(s: Session) -> None:
+        if gpu.cancelled_at(s.root) is not None:
+            raise Cancelled(s.id[:6])
+
+    def start_build(s: Session) -> None:
+        """BP-14, BP-15: the grace period and the deadline count from here."""
+        now = time.time()
+        s.build_started, s.last_poll, s.poll_gap_max = now, now, 0.0
+
+    def build_ready_line(s: Session) -> None:
+        """BP-15: the measured build time (sets PREP_DEADLINE_S) and the longest poll gap (checks the grace period)."""
+        if s.build_started:
+            print(f"[setup] {s.id[:6]} ready in {time.time() - s.build_started:.1f} s, longest poll gap {s.poll_gap_max:.0f} s", flush=True)
+
+    def build_cancelled_line(s: Session) -> None:
+        """BP-16: how long the GPU kept working after the cancel (the stage in progress had to finish)."""
+        at = gpu.cancelled_at(s.root)
+        lat = f"{time.time() - at:.1f} s after the cancel" if at else "at once"
+        took = f"{time.time() - s.build_started:.0f} s into the build" if s.build_started else ""
+        print(f"[setup] {s.id[:6]} cancelled ({s.cancel_reason}) {took}, stopped {lat}, at {s.stage}", flush=True)
+
     def run_setup(s: Session, photo: Path, driving: Path, sample: Path) -> None:
         try:
+            check_cancel(s)
             steps = 1 + len(TIMELINES) * (3 + len(FILLERS))
             done = 0
 
@@ -511,10 +585,14 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     step(f"fillers_{tl}")
                 render_think_clips(s, tl, idle, gpu, models)
             prepare_lip_bases(s)
+            check_cancel(s)
             s.stage, s.progress, s.done = "ready", 1.0, True
+            build_ready_line(s)
             start_warmup(s)
         except Exception as e:     # noqa: BLE001 - the phone only needs the stage that failed
             s.error = f"{s.stage}: {type(e).__name__}"
+            if isinstance(e, Cancelled) or gpu.cancelled_at(s.root) is not None:
+                build_cancelled_line(s)
         finally:
             # Raw uploads are not needed once rendered.
             for p in (photo, driving, sample):
@@ -571,12 +649,14 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             v = extract(d, s.path("upload_voice.wav"))
         # The consent clip is kept with the session (and wiped with it) as the record of agreement.
         save_upload(consent_clip, s.path("consent.wav"))
+        start_build(s)
         setup_pool.submit(run_setup, s, p, d, v)
         return {"session_id": s.id, "status_url": f"/setup/{s.id}"}
 
     @app.get("/setup/{sid}", dependencies=[Depends(auth)])
     def setup_status(sid: str) -> dict:
         s = session_or_404(sid)
+        s.polled(time.time())
         clips = {tl: {k: url(s, f) for k, f in c.items()} for tl, c in s.clips.items()} if s.done else {}
         return {"session_id": s.id, "stage": s.stage, "progress": round(s.progress, 3), "done": s.done, "error": s.error, "clips": clips}
 
@@ -714,6 +794,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         """PC-6: builds only what is missing, then renders this call's fillers from the raw takes with the exact age."""
         t0 = time.time()
         try:
+            check_cancel(s)
             need = cache_missing(s)
             steps = len(need) + len(TIMELINES) * len(FILLERS) + 1
             done = 0
@@ -777,12 +858,17 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     step(f"fillers_{tl}")
                 render_think_clips(s, tl, idle, gpu, models)
             prepare_lip_bases(s)
+            check_cancel(s)
             s.stage, s.progress, s.done = "ready", 1.0, True
+            build_ready_line(s)
             start_warmup(s)
             print(f"[cache] {s.id[:6]} ready in {time.time() - t0:.1f} s", flush=True)
         except Exception as e:     # noqa: BLE001 - the phone only needs the stage that failed
-            traceback.print_exc()
             s.error = f"{s.stage}: {type(e).__name__}"
+            if isinstance(e, Cancelled) or gpu.cancelled_at(s.root) is not None:
+                build_cancelled_line(s)
+            else:
+                traceback.print_exc()
         finally:
             for p in (photo, sample, footage):
                 if p is not None:
@@ -824,6 +910,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             else:
                 raise HTTPException(status_code=400, detail="the recording is needed to build voice_conds")
         s.done, s.error, s.stage, s.progress = False, None, "queued", 0.0
+        start_build(s)
         setup_pool.submit(run_build, s, p, sample, footage)
         return {"session_id": s.id, "status_url": f"/build/{s.id}", "missing": need}
 
@@ -1394,6 +1481,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     def status(session_id: str) -> dict:
         """Honest progress for the loading screen: {stage, pct, ready}."""
         s = session_or_404(session_id)
+        s.polled(time.time())
         return {"stage": status_stage(s), "pct": int(round(s.progress * 100)), "ready": sorted(s.clips) if s.done else []}
 
     @app.delete("/data", dependencies=[Depends(auth)])

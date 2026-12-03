@@ -6,6 +6,7 @@ logs anything.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import secrets
 import shutil
@@ -19,6 +20,10 @@ TIMELINES = ("as_is", "fixed")
 SESSION_TTL_S = 2 * 60 * 60
 # Spec lab-call-phone-cache PC-6: everything of a session goes 15 min after its last request.
 SESSION_IDLE_S = 15 * 60
+# Spec future-self-background-preparation BP-14, BP-15: a build with no status poll for 3 min is abandoned; no build runs past
+# the deadline (15 min until set from measured builds: 2 x the slowest normal one). Env PREP_GRACE_S / PREP_DEADLINE_S override.
+PREP_GRACE_S = 180.0
+PREP_DEADLINE_S = 900.0
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _CLIP_NAME = re.compile(r"^[a-z0-9_]{1,40}\.(mp4|wav|png|safetensors)$")
 
@@ -100,6 +105,20 @@ class Session:
     render_lock: threading.Lock = field(default_factory=threading.Lock)
     avatar_lock: threading.Lock = field(default_factory=threading.Lock)     # task 14: one avatar preparation at a time per session
     avatars_ready: set = field(default_factory=set)                         # timelines whose lip-sync avatar is made
+    # Spec future-self-background-preparation BP-14, BP-15: when the build started (0 = none running), the last status poll,
+    # and the longest gap between polls (logged, to check the grace period against real Android polling).
+    build_started: float = 0.0
+    last_poll: float = 0.0
+    poll_gap_max: float = 0.0
+    cancel_reason: str = "deleted"          # why a wipe stopped the build: deleted (DELETE, close, /data), grace, deadline, ttl
+
+    def building(self) -> bool:
+        return self.build_started > 0 and not self.done and self.error is None
+
+    def polled(self, now: float) -> None:
+        if self.building():
+            self.poll_gap_max = max(self.poll_gap_max, now - (self.last_poll or self.build_started))
+        self.last_poll = now
 
     def profile(self, timeline: str) -> str:
         """"declining" or "healthy": the voice and motion profile of a timeline."""
@@ -113,11 +132,14 @@ class SessionStore:
     """Session folders under [root]. A session is wiped after [idle] seconds without a request (spec
     lab-call-phone-cache: 15 min) or [ttl] seconds after it was made, whichever comes first."""
 
-    def __init__(self, root: Path, ttl: float = SESSION_TTL_S, clock=time.time, idle: float = SESSION_IDLE_S):
+    def __init__(self, root: Path, ttl: float = SESSION_TTL_S, clock=time.time, idle: float = SESSION_IDLE_S,
+                 grace: float | None = None, deadline: float | None = None):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.ttl = ttl
         self.idle = idle
+        self.grace = grace if grace is not None else float(os.environ.get("PREP_GRACE_S", PREP_GRACE_S))
+        self.deadline = deadline if deadline is not None else float(os.environ.get("PREP_DEADLINE_S", PREP_DEADLINE_S))
         self.clock = clock
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
@@ -165,12 +187,26 @@ class SessionStore:
         return existed
 
     def sweep(self) -> int:
-        """Wipes sessions idle too long or past the TTL. Returns how many were wiped."""
+        """Wipes sessions idle too long or past the TTL. Returns how many were wiped.
+        While a session is building (spec future-self-background-preparation BP-14, BP-15) the idle rule is replaced by two
+        bounds: no status poll for [grace] seconds (an abandoned build) or a build longer than [deadline]. The TTL still holds."""
         now = self.clock()
+        old: list[tuple[str, str]] = []
         with self._lock:
-            old = [sid for sid, s in self._sessions.items()
-                   if now - s.created > self.ttl or now - (s.last_used or s.created) > self.idle]
-        for sid in old:
+            for sid, s in self._sessions.items():
+                if now - s.created > self.ttl:
+                    old.append((sid, "ttl"))
+                elif s.building():
+                    if now - (s.last_poll or s.build_started) > self.grace:
+                        old.append((sid, "grace"))
+                    elif now - s.build_started > self.deadline:
+                        old.append((sid, "deadline"))
+                elif now - (s.last_used or s.created) > self.idle:
+                    old.append((sid, "idle"))
+        for sid, why in old:
+            s = self._sessions.get(sid)
+            if s is not None and s.building():
+                s.cancel_reason = why
             self.wipe(sid)
         return len(old)
 
