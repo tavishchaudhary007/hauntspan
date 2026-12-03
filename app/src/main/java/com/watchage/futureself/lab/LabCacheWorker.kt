@@ -1,4 +1,4 @@
-﻿package com.watchage.futureself.lab
+package com.watchage.futureself.lab
 
 import android.content.Context
 import androidx.work.Constraints
@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import android.os.SystemClock
 import androidx.hilt.work.HiltWorker
 import com.watchage.data.HealthRepository
 import com.watchage.futureself.FutureAges
@@ -51,8 +52,12 @@ class LabCacheWorker @AssistedInject constructor(
         val plan = cache.plan(buckets, versions)
         // PC-9.1: today's fillers too (same ages the call would use: never below the real age).
         val fillers = cache.fillerPlan(buckets, ages.mapValues { (_, a) -> maxOf(a, chron) }, versions, plan)
-        if (!plan.needsBuild && !fillers.needsBuild) return Result.success()
-        LabLog.i("cache", "background build for buckets $buckets, ${plan.missing.size} items and ${fillers.missing.size} filler clips to build")
+        // SP-8: today's greeting for each future (a fixed line, rendered at the exact looks age) when it is not stored yet.
+        val habit = runCatching { today.registry.steps().firstOrNull()?.habit?.label }.getOrNull()
+        val greetings = if (versions["filler_clip"] == null) emptyList() else GreetingLine.jobs(today.looks, habit, today.chronological)
+            .filter { cache.greetingMissing(it.timeline.id, it.bucket, it.age, it.hash, it.sentences.size, versions).isNotEmpty() }
+        if (!plan.needsBuild && !fillers.needsBuild && greetings.isEmpty()) return Result.success()
+        LabLog.i("cache", "background build for buckets $buckets, ${plan.missing.size} items, ${fillers.missing.size} filler clips and ${greetings.size} greetings to build")
         val up = LabUpload(saved.photo, saved.video, saved.consent, ages, chron, declining)
         val sid = runCatching { sync.open(up) }.getOrElse { e ->
             if (e is UnderAgeException) saved.delete()
@@ -63,7 +68,11 @@ class LabCacheWorker @AssistedInject constructor(
             repeat(BUILD_POLLS) {
                 val built = lab.buildStatus(sid)
                 if (built?.status?.error != null) { LabLog.i("cache", "background build failed at ${built.status.error}"); return Result.success() }
-                if (built?.status?.done == true) { sync.storeBuilt(built.items); return Result.success() }
+                if (built?.status?.done == true) {
+                    sync.storeBuilt(built.items)
+                    renderGreetings(lab, sid, cache, versions, greetings)
+                    return Result.success()
+                }
                 delay(5000)
             }
             return Result.retry()
@@ -72,7 +81,41 @@ class LabCacheWorker @AssistedInject constructor(
         }
     }
 
+    /**
+     * Spec lab-call-speed SP-8: renders each future's greeting in the open session (the lab's /prerender: the same pipeline as an
+     * answer line, at the session's exact looks age) and stores it. Kept only when every sentence came back as a real lip-synced clip
+     * and downloaded: a voice-over fallback or a missing clip is never cached as the day's greeting (the call then uses Gemini's live one).
+     */
+    private suspend fun renderGreetings(lab: LabClient, sid: String, cache: LabCache, versions: Map<String, String>, todo: List<GreetingLine.Job>) {
+        val clipVersion = versions["filler_clip"] ?: return
+        for (g in todo) {
+            val t0 = SystemClock.elapsedRealtime()
+            val job = runCatching { lab.prerender(sid, g.timeline.id, mapOf("greeting" to g.sentences)) }.getOrNull()
+            if (job == null) { LabLog.i("greeting", "${g.timeline.id}: not started"); continue }
+            var st: LabClient.Prerendered? = null
+            var polls = 0
+            while (polls++ < GREETING_POLLS) {
+                delay(5000)
+                st = runCatching { lab.prerenderStatusFull(job) }.getOrNull()
+                if (st?.done == true) break
+            }
+            val done = st?.takeIf { it.done }
+            if (done == null) { LabLog.i("greeting", "${g.timeline.id}: timed out after ${(SystemClock.elapsedRealtime() - t0) / 1000} s, not cached"); continue }
+            val urls = done.items["greeting"].orEmpty(); val ok = done.synced["greeting"].orEmpty()
+            if (urls.size != g.sentences.size || ok.size != g.sentences.size || !ok.all { it }) {
+                LabLog.i("greeting", "${g.timeline.id}: not cached, a clip is missing or not lip-synced"); continue
+            }
+            val clips = urls.map { u -> runCatching { lab.download(u) }.getOrNull() }
+            if (clips.any { it == null }) { LabLog.i("greeting", "${g.timeline.id}: not cached, a download failed"); continue }
+            clips.forEachIndexed { i, b -> cache.store(LabCache.greetKey(g.timeline.id, g.bucket, g.hash, i, g.age), b!!, clipVersion) }
+            LabLog.i("greeting", "${g.timeline.id}: ${clips.size} clips, ${clips.sumOf { it!!.size } / 1024} KB, rendered and stored in ${(SystemClock.elapsedRealtime() - t0) / 1000} s")
+        }
+        cache.evictOldFillers(todo.associate { it.timeline.id to it.age })      // only today's clips of a future stay
+        cache.evict()
+    }
+
     companion object {
+        private const val GREETING_POLLS = 120          // 10 min per future
         private const val NAME = "LabCacheWorker"
         private const val BUILD_POLLS = 180          // 15 min
 

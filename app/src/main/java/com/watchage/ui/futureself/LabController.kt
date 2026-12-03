@@ -1,4 +1,4 @@
-﻿package com.watchage.ui.futureself
+package com.watchage.ui.futureself
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -29,6 +29,8 @@ import com.watchage.futureself.lab.LabLog
 import com.watchage.futureself.lab.LabRecovery
 import com.watchage.futureself.lab.LabRetry
 import com.watchage.futureself.lab.EchoGuard
+import com.watchage.futureself.lab.GreetingLine
+import com.watchage.futureself.lab.LabCache
 import com.watchage.futureself.lab.EmptyTurn
 import com.watchage.futureself.lab.SpeakInFlight
 import com.watchage.futureself.lab.SpeakStageException
@@ -471,6 +473,9 @@ class LabController(
             voice = OfflineVoice(context, media = true) { }
             // Audio token (the model is the token's, spec gemini-4-live-upgrade): the Live model only answers in audio, so
             // the reply comes from its transcript.
+            // Spec lab-call-speed SP-8: today's greeting, if it was rendered ahead for this exact looks age: played at once, and the model told.
+            val greeting = withContext(Dispatchers.IO) { cachedGreeting(start, look) }
+            LabLog.i("greeting", if (greeting != null) "cached greeting found (${greeting.clips.size} clips)" else "no cached greeting: Gemini opens live")
             LabLog.i("worker", "live token requested")
             val token = withContext(Dispatchers.IO) { ghost.liveToken() }
             LabLog.i("worker", if (token == null) "live token FAILED (see GhostDoctorClient warning)" else "live token received (masked)")
@@ -480,17 +485,49 @@ class LabController(
                 set { it.copy(callState = LiveState.ENDED, notice = LivePrompts.TOKEN_FAILED) }; return@launch
             }
             val s = LiveSession(OkHttpLiveConnector(ghost.http, token), reg, look, events, textMode = true,
-                fallbackConnector = { withContext(Dispatchers.IO) { ghost.liveToken(fallback = true) }?.let { OkHttpLiveConnector(ghost.http, it) } }
+                fallbackConnector = { withContext(Dispatchers.IO) { ghost.liveToken(fallback = true) }?.let { OkHttpLiveConnector(ghost.http, it) } },
+                openingSaid = greeting?.text,
             ) { block -> scope.launch(Dispatchers.Default) { block() } }
             s.other = all.entries.firstOrNull { it.key != start && it.key in ready }?.value
             session = s
             s.start()
             // LS-2: the mic goes through the echo guard, so the speaker's own filler never counts as the user talking.
             mic = MicStream(onChunk = { b, n -> micChunk(s, b, n) }, onSpeaking = { }).also { it.start() }
+            greeting?.let { playGreeting(it, start, sid) }
             timer = scope.launch {
                 while (isActive) { val now = SystemClock.elapsedRealtime(); s.tick(now); set { it.copy(elapsedMs = s.elapsed(now)) }; delay(500) }
             }
         }
+    }
+
+    /** SP-8: today's greeting as stored: its text, its sentences and the clip of each. */
+    private class CachedGreeting(val text: String, val sentences: List<String>, val clips: List<ByteArray>)
+
+    /** The greeting stored for [look]'s future at its exact looks age, with the versions the lab reports now; null when there is none. */
+    private fun cachedGreeting(tl: Timeline, look: TimelineLook): CachedGreeting? = runCatching {
+        val hash = cacheSync.recordingHash() ?: return null
+        val versions = lab.versions() ?: return null
+        val chron = chronological() ?: return null
+        val habit = registry()?.steps()?.firstOrNull()?.habit?.label
+        val g = GreetingLine.job(tl, look.looksAge, chron, habit)
+        val files = LabCache(cacheSync.root, hash).greeting(tl.id, g.bucket, g.age, g.hash, g.sentences.size, versions) ?: return null
+        CachedGreeting(g.text, g.sentences, files.map { it.readBytes() })
+    }.getOrNull()
+
+    /** Plays the cached greeting as the call's first answer (the chip path: clips in the session cache, then play now). */
+    private suspend fun playGreeting(g: CachedGreeting, tl: Timeline, sid: String) {
+        val plan = planners[tl] ?: return
+        val files = withContext(Dispatchers.IO) {
+            g.sentences.zip(g.clips).map { (text, bytes) ->
+                cache.put(ClipKey.of(sid, tl.id, text), bytes).also { f ->
+                    val side = File(f.path + ".captions.json")
+                    if (!side.isFile) runCatching { side.writeText(com.google.gson.JsonObject().apply { addProperty("text", text) }.toString()) }
+                }
+            }
+        }
+        caption(false, g.text)
+        plan.playNow(files.map { it.path })?.let { players[tl]?.show(it) }
+        LabLog.i("greeting", "playing the cached greeting (${files.size} clips)")
     }
 
     private val SPEECH_WINDOW_MS = 20_000L

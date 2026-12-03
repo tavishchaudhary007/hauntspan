@@ -106,6 +106,26 @@ class LabCache(private val root: File, val recording: String, private val clock:
         return stale
     }
 
+    /**
+     * SP-8: the clips of today's greeting that this call can play as they are. All [sentences] clips must be stored for this exact
+     * looks age and text hash, with the versions the lab reports now, and the face, idle clip and voice they were rendered from must
+     * be the ones stored (not being rebuilt). Null when any is missing: the call then uses Gemini's live greeting, as today.
+     */
+    fun greeting(timeline: String, bucket: Int, age: Double, textHash: String, sentences: Int, versions: Map<String, String>): List<File>? {
+        val base = plan(mapOf(timeline to bucket), versions)
+        if (VOICE_CONDS in base.missing || key(timeline, bucket, "face") in base.missing || key(timeline, bucket, "idle") in base.missing) return null
+        val m = manifest()
+        val keys = (0 until sentences).map { greetKey(timeline, bucket, textHash, it, age) }
+        if (keys.isEmpty() || !keys.all { isOk(m, it, versions) }) return null
+        return keys.map { file(it) }
+    }
+
+    /** SP-8: the keys of today's greeting that are not stored yet (what the background job still has to render). */
+    fun greetingMissing(timeline: String, bucket: Int, age: Double, textHash: String, sentences: Int, versions: Map<String, String>): List<String> {
+        val m = manifest()
+        return (0 until sentences).map { greetKey(timeline, bucket, textHash, it, age) }.filter { !isOk(m, it, versions) }
+    }
+
     /** Stores [bytes] as built by the lab with [version], atomically; later loads give the same bytes. */
     fun store(key: String, bytes: ByteArray, version: String): File {
         val f = file(key)
@@ -120,8 +140,10 @@ class LabCache(private val root: File, val recording: String, private val clock:
         // build of any of them removes the clips made from the old one (voice_conds: every clip; the others: that bucket's).
         val dependent = if (kindOf(key) == "filler_clip") emptyList() else m0.items.keys.filter { k ->
             kindOf(k) == "filler_clip" && (key == VOICE_CONDS || k.substringBeforeLast('/') == key.substringBeforeLast('/')) &&
-                // the silent nod is made from the bucket's idle clip alone, so a new voice or take leaves it as it is
-                !(k.endsWith("/filler_nod") && (key == VOICE_CONDS || kindOf(key) == "filler_take"))
+                // the silent nod is made from the bucket's idle clip alone, so a new voice or take leaves it as it is; the greeting uses
+                // the voice, face and idle clip but no raw take, so a new take leaves it as it is
+                !(k.endsWith("/filler_nod") && (key == VOICE_CONDS || kindOf(key) == "filler_take")) &&
+                !("/greet_" in k && kindOf(key) == "filler_take")
         }
         dependent.forEach { File(dir, m0.items.getValue(it).file).delete() }
         val m = m0.copy(items = m0.items - dependent.toSet())
@@ -173,7 +195,7 @@ class LabCache(private val root: File, val recording: String, private val clock:
         val TIMELINES = listOf("as_is", "fixed")
         /** The fillers that have a voice (the silent nod needs no take). */
         val TAKE_FILLERS = listOf("filler_remember", "filler_sigh", "filler_ah")
-        private val KEY = Regex("^(as_is|fixed)/(\\d{2,3})/(face|idle|take_filler_[a-z]{1,16}|filler_(?:remember|sigh|ah)@\\d{2,3}\\.\\d|filler_nod)$")
+        private val KEY = Regex("^(as_is|fixed)/(\\d{2,3})/(face|idle|take_filler_[a-z]{1,16}|filler_(?:remember|sigh|ah)@\\d{2,3}\\.\\d|filler_nod|greet_[0-9a-f]{8}_\\d@\\d{2,3}\\.\\d)$")
 
         /** PC-4: the looks age rounded down to an even number (81 -> 80, 82 -> 82). */
         fun bucket(looksAge: Double): Int = (Math.floor(looksAge / 2.0) * 2.0).toInt()
@@ -196,9 +218,18 @@ class LabCache(private val root: File, val recording: String, private val clock:
             key == VOICE_CONDS -> "voice_conds"
             key.endsWith("/face") -> "face"
             key.endsWith("/idle") -> "idle"
-            "/filler_" in key -> "filler_clip"
+            "/filler_" in key || "/greet_" in key -> "filler_clip"
             else -> "filler_take"
         }
+
+        /**
+         * Spec lab-call-speed SP-8: sentence [i] of the day's greeting, keyed to the exact looks age and to the text (its hash), so a clip
+         * is reused only for the same age, the same line and the same versions.
+         */
+        fun greetKey(timeline: String, bucket: Int, textHash: String, i: Int, age: Double) = key(timeline, bucket, "greet_${textHash}_$i@${age1(age)}")
+
+        /** The looks age the lab renders with: the app's value clamped like the setup upload, never below the real age. */
+        fun exactAge(looksAge: Double, chronological: Double): Double = maxOf(looksAge.coerceIn(10.0, 110.0), chronological.coerceIn(10.0, 110.0))
 
         /** A safe flat file name for a key, or IllegalArgumentException (no paths from the lab ever reach the disk). */
         fun fileName(key: String): String {
@@ -210,6 +241,7 @@ class LabCache(private val root: File, val recording: String, private val clock:
                 return if (part == "filler_nod") "fillers/${tl}_b${b}_filler_nod.mp4"
                 else "fillers/${tl}_${part.substringAfter('@')}_${part.substringBefore('@')}.mp4"
             }
+            if (part.startsWith("greet_")) return "fillers/${tl}_${part.substringAfter('@')}_${part.substringBefore('@')}.mp4"
             val ext = when (part) { "face" -> "png"; "idle" -> "mp4"; else -> "wav" }
             return "${tl}_${b}_$part.$ext"
         }

@@ -68,6 +68,10 @@ When the call connects, open with one short line in the spirit of "$OPENING_EXAM
     fun switched(look: TimelineLook): String =
         "[Now speaking: ${look.timeline.label}, the you who ${look.title.lowercase()}. You are ${who(look)}. Briefly acknowledge what the user just asked, then answer in this voice.]"
     const val CONNECTED = "[The call just connected. Say your opening line.]"
+
+    /** Spec lab-call-speed SP-8: the opening line was already rendered and played by the app; the model only needs to know it. */
+    fun alreadyGreeted(line: String) =
+        "[The call just connected and you already said this opening line out loud: \"$line\" Do not greet again or repeat it. Wait for the user.]"
     const val GOODBYE = "[The call ends in 15 seconds. Say a short, gentle goodbye now.]"
 }
 
@@ -154,6 +158,11 @@ class LiveSession(
      * or null. Called off the socket thread, only when the primary model fails before setup completes.
      */
     private val fallbackConnector: (suspend () -> LiveConnector?)? = null,
+    /**
+     * Spec lab-call-speed SP-8: the opening line the lab already rendered and plays itself. When set, the model is told it was
+     * already said (and not asked for a reply) instead of being asked to say an opening line.
+     */
+    private val openingSaid: String? = null,
     /** Runs a suspend tool call off the socket thread and calls back with the result. */
     private val runTool: (suspend () -> Unit) -> Unit
 ) {
@@ -222,7 +231,11 @@ class LiveSession(
             m.has("setupComplete") -> {
                 events.onSetupComplete(model, System.currentTimeMillis() - openedAtMs)
                 setState(LiveState.LIVE)
-                if (!greeted) { greeted = true; sendText(LivePrompts.CONNECTED, show = false) }
+                if (!greeted) {
+                    greeted = true
+                    if (openingSaid != null) sendText(LivePrompts.alreadyGreeted(openingSaid), show = false, respond = false)
+                    else sendText(LivePrompts.CONNECTED, show = false)
+                }
             }
             m.has("serverContent") -> content(m.getAsJsonObject("serverContent"))
             m.has("toolCall") -> tools(m.getAsJsonObject("toolCall"))
@@ -296,7 +309,7 @@ class LiveSession(
     }
 
     /** A chip or a system note, as a user text turn. */
-    fun sendText(text: String, show: Boolean = true) {
+    fun sendText(text: String, show: Boolean = true, respond: Boolean = true) {
         if (state != LiveState.LIVE) return
         if (show) events.onCaption(true, text)
         socket?.send(JsonObject().apply {
@@ -307,7 +320,7 @@ class LiveSession(
                         add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", text) }) })
                     })
                 })
-                addProperty("turnComplete", true)
+                addProperty("turnComplete", respond)
             })
         }.toString())
     }

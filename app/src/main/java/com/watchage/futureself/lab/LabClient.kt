@@ -314,6 +314,20 @@ class LabClient(base: OkHttpClient, workerUrl: String = BuildConfig.GHOST_DOCTOR
             o.get("done").asBoolean to o.getAsJsonObject("items").entrySet().associate { (k, v) -> k to v.asJsonArray.map { it.asString } }
         }
 
+    /** Spec lab-call-speed task 8: [items] as above, and per sentence whether it is a real lip-synced clip (a voice-over fallback is not). */
+    data class Prerendered(val done: Boolean, val items: Map<String, List<String>>, val synced: Map<String, List<Boolean>>)
+
+    fun prerenderStatusFull(job: String): Prerendered =
+        http.newCall(req("/prerender/$job").get().build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("prerender status HTTP ${r.code}")
+            val o = JsonParser.parseString(r.body!!.string()).asJsonObject
+            Prerendered(
+                o.get("done").asBoolean,
+                o.getAsJsonObject("items").entrySet().associate { (k, v) -> k to v.asJsonArray.map { it.asString } },
+                o.getAsJsonObject("synced")?.entrySet()?.associate { (k, v) -> k to v.asJsonArray.map { it.asBoolean } } ?: emptyMap(),
+            )
+        }
+
     fun download(path: String): ByteArray = http.newCall(req(path).get().build()).execute().use { r ->
         if (!r.isSuccessful) throw IOException("clip HTTP ${r.code}")
         r.body!!.bytes()
