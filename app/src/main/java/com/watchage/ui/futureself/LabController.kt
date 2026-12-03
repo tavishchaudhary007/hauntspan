@@ -187,6 +187,16 @@ class LabController(
 
     /** Lab configured, a finished session saved, and the lab answering. Off the main thread. Logs the reason when not ready. */
     suspend fun readiness(): Readiness = withContext(Dispatchers.IO) {
+        // Spec modal-lab: a cold Modal lab takes minutes to answer its first request; a timeout there means "starting", not "asleep".
+        if (lab.isModal) {
+            if (!lab.configured) return@withContext Readiness.ASLEEP.also { LabLog.i("call", "lab not configured") }
+            if (!lab.healthy()) return@withContext if (lab.lastHealthTimedOut) Readiness.WAIT.also { LabLog.i("call", "modal lab starting (cold start): waiting") }
+                else Readiness.ASLEEP.also { LabLog.i("call", "modal lab not answering") }
+            val s = LabStore.session(context) ?: return@withContext Readiness.NO_SESSION.also { LabLog.i("call", "modal lab awake, no session yet") }
+            return@withContext if (lab.status(s)?.done == true) Readiness.READY else if (lab.gone(s)) {
+                LabStore.setSession(context, null); set { it.copy(setupDone = false) }; Readiness.GONE
+            } else Readiness.WAIT
+        }
         val s = LabStore.session(context) ?: return@withContext Readiness.NO_SESSION.also { LabLog.i("call", "no lab session on this phone") }
         if (!lab.configured) return@withContext Readiness.ASLEEP.also { LabLog.i("call", "lab not configured") }
         // A busy lab (a background render on the GPU) can answer /health slowly: three tries before calling it asleep.

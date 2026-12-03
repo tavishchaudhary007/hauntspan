@@ -316,14 +316,15 @@ class FutureSelfViewModel @Inject constructor(
                 // User update 3 Dec: when Colab is up, never the candlelight call. Show the candle loading screen while the lab
                 // is awake but busy (up to LAB_WAIT_MS); only a lab that does not answer at all goes to the on-device call.
                 set { it.copy(phase = Phase.LOADING) }
-                val until = SystemClock.elapsedRealtime() + LAB_WAIT_MS
+                val waitMs = if (lab.lab.isModal) MODAL_WAIT_MS else LAB_WAIT_MS
+                val until = SystemClock.elapsedRealtime() + waitMs
                 var r = lab.readiness()
                 while (r == LabController.Readiness.WAIT && SystemClock.elapsedRealtime() < until) {
                     delay(3000)
                     r = lab.readiness()
                 }
                 labMode = r == LabController.Readiness.READY
-                if (r == LabController.Readiness.WAIT) com.watchage.futureself.lab.LabLog.i("call", "lab awake but not ready after ${LAB_WAIT_MS / 1000} s: candlelight call")
+                if (r == LabController.Readiness.WAIT) com.watchage.futureself.lab.LabLog.i("call", "lab awake but not ready after ${waitMs / 1000} s: candlelight call")
             }
             // Spec future-self-reuse-recording RU-2.1: the lab is awake but holds no session for this phone, and the
             // saved take is valid: generate the call from it (brewing screen) instead of falling back.
@@ -591,6 +592,8 @@ class FutureSelfViewModel @Inject constructor(
         val DEMO_FLAG = booleanPreferencesKey("future_self_demo")
         /** How long the candle loading screen waits for an awake but busy lab before the on-device call. */
         private const val LAB_WAIT_MS = 120_000L
+        /** A cold Modal lab (container start plus model load) answers its first request only after a few minutes. */
+        private const val MODAL_WAIT_MS = 360_000L
         /** Spec modal-lab MODAL-3.3: the note when the Modal lab does not answer and the on-device call takes over. */
         const val MODAL_UNAVAILABLE = com.watchage.futureself.lab.LabRecovery.LAB_UNAVAILABLE
     }

@@ -85,7 +85,7 @@ class LabClient(
     }
 
     fun healthy(): Boolean = configured && runCatching {
-        http.newBuilder().callTimeout(12, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
+        http.newBuilder().callTimeout(if (isModal) 60 else 12, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
             if (!r.isSuccessful) {
                 // Say why (fix 3 Dec): 401 = app token, 503 = LAB_URL/LAB_TOKEN missing in the Worker, 502 = Worker cannot reach the
                 // tunnel, 530 = Cloudflare cannot reach the tunnel, a lab 401 comes back as 401 with the lab's own body.
@@ -96,7 +96,15 @@ class LabClient(
             readFallback(o)
             o.get("ready")?.asBoolean == true
         }
-    }.onFailure { LabLog.i("call", "health: ${it.javaClass.simpleName} ${it.message?.take(120) ?: ""}") }.getOrDefault(false)
+    }.onFailure { lastHealthTimedOut = it is java.io.InterruptedIOException; LabLog.i("call", "health: ${it.javaClass.simpleName} ${it.message?.take(120) ?: ""}") }
+        .onSuccess { lastHealthTimedOut = false }.getOrDefault(false)
+
+    /**
+     * Spec modal-lab: the last health check ran out of time (no answer yet) rather than failing. On Modal that is a cold start
+     * (container plus model load, minutes), so the call keeps the candle screen instead of falling back.
+     */
+    @Volatile var lastHealthTimedOut = false
+        private set
 
     /** Uploads with byte progress (0..1); returns the session id. */
     fun setup(u: LabUpload, onProgress: (Double) -> Unit): String {
