@@ -6,14 +6,14 @@
       the longest poll gap) and `cancelled` (with the measured latency) log lines. Tests `test_prep_cancel.py` (6); lab suite 218 pass.
       Not measured on a GPU yet: real cancellation latency, real poll gaps.
 - [ ] 2. Measure 3 normal builds per lab (Colab, Modal) from the new log line; set `PREP_DEADLINE_S` = 2 x the slowest; BUILD_LOG.
-- [ ] 3. `PrepareStore` and `PrepareWorker` (upload once, poll every 10 s while building only, download, validate, announce once,
+- [x] 3. `PrepareStore` and `PrepareWorker` (upload once, poll every 10 s while building only, download, validate, announce once,
       expired without rebuild, capped network retries, cancel through `DELETE /lab/session/<id>`, exit-reason check); unit tests for
       the state machine, the exit-reason rule and the clip validation.
-- [ ] 4. `LabController.upload()` enqueues the job and follows the store; reopening restores the state; no second job; the
+- [x] 4. `LabController.upload()` enqueues the job and follows the store; reopening restores the state; no second job; the
       "Summon again?" question.
-- [ ] 5. Notifications (channel, texts, progress, View progress, Cancel, completion deep link to the reveal, failure).
-- [ ] 6. Candle screen button (agreed placement); "Delete my data" and `LabCacheWorker` respect the job.
-- [ ] 7. Ready capsule: `ReadyCapsuleHost` in the app root, look, animation, tap to the connecting screen, dismiss, suppression rules,
+- [x] 5. Notifications (channel, texts, progress, View progress, Cancel, completion deep link to the reveal, failure).
+- [x] 6. Candle screen button (agreed placement); "Delete my data" and `LabCacheWorker` respect the job.
+- [x] 7. Ready capsule: `ReadyCapsuleHost` in the app root, look, animation, tap to the connecting screen, dismiss, suppression rules,
       expiry check; previews; a Compose UI test that the screen under it keeps its bounds.
 - [ ] 8. Build, install, phone test: background, Home, lock, swipe with and without the button, process kill, force stop, airplane
       mode for 1 and 4 min, cancel (and the lab log showing the stop), delete my data, capsule on another screen, during a call, in the
