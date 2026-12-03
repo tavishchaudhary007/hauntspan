@@ -485,3 +485,10 @@ Today the opening is Gemini's reply to `CONNECTED`: a Gemini turn, then each sen
 - Before and after seconds: not measured. Rows to watch in cell 7d: `comp.encode`, `comp.audio`, `mt.mux`; and the `[encoder]` line in `/content/lab_server.log` at start.
 - To run on Colab: look at the start-up log line first (`!grep "\[encoder\]" /content/lab_server.log`). If it says libx264, `FLAGS = {"nvenc": ...}` changes nothing. For the mux: `FLAGS = {"mux_copy": False}`, `LABEL = "mux_reencode"`, then `{"mux_copy": True}`, `LABEL = "mux_copy"`; compare `mt.mux` and `comp.read`.
 - Not verified: NVENC on any GPU, whether `-cq 21` looks as good as `-crf 20` on the matte edges (it is the same packing; check one clip), and that the Android player is happy with the NVENC stream (same H.264 profile settings as libx264's yuv420p, not played here).
+
+### 3 Dec: lab-call-speed task 10 (overlap; flag `overlap`, default OFF)
+- Only the steps that really overlap: the voice of sentence N+1 is made ahead on its own GPU lane (`gpu_voice`, via `voice_pool`) while sentence N is lip-synced. There is still one MuseTalk lane, so two lip-syncs never run together. Voice-ahead needs 2.5 GB of free VRAM (`models.free_vram_bytes`); below that it falls back to the sequential path. Gain can only appear on the second and later sentences of a line.
+- Off by default because the 10 % rule needs a measurement. Off = today's sequential path.
+- Tests: `tests/test_overlap.py` (5) plus the updated `test_timing` expectation. Lab suite 184 passed.
+- Before and after seconds: not measured. Cell 7d with a 2-sentence line: `FLAGS = {"overlap": False}`, `LABEL = "overlap_off"`, then `{"overlap": True}`, `LABEL = "overlap_on"`. Keep it on only if total line time drops 10 % or more; otherwise leave it off. `LAB_OVERLAP=1` turns it on at start.
+- Not verified: anything on a GPU (VRAM contention on a T4, whether the two lanes slow each other).
