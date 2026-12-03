@@ -68,35 +68,31 @@ class RealHealthRepository @Inject constructor(
         val hasPerms = permissionManager.checkPermissions()
         if (!hasPerms) return@withContext 0
 
-        val store = permissionManager.getStore()
+        // Spec health-connect-source HC-1.5: one source for the whole sync (Samsung first, else Health Connect).
+        val src = permissionManager.activeSource() ?: return@withContext 0
+        if (!src.canRead()) return@withContext 0
+        android.util.Log.i("HealthSync", "sync from ${src.name}")
         val today = LocalDate.now()
         val startDate = today.minusDays(windowDays.toLong())
 
-        val profile = UserProfileReader(store).read()
+        val profile = src.profile()
         val savedAge = runCatching {
             context.dataStore.data.map { it[CHRONOLOGICAL_AGE_KEY] }.first()
         }.getOrNull()
 
         val userAge = savedAge ?: profile.chronologicalAgeYears ?: 19.0
 
-        val stepsMap = StepsReader(store).readDailyStepsRange(startDate, today)
-        val sleepData = SleepReader(store).read(windowDays = windowDays.coerceAtMost(30))
-        val dailySleep = SleepReader(store).readDailySleepRange(windowDays = windowDays)
-        val hrReader = HeartRateReader(store)
-        val hrData = hrReader.read(
-            windowDays = 14,
-            chronologicalAge = userAge
-        )
-        val exercise = ExerciseReader(store).read(
-            chronologicalAge = userAge,
-            restingHrBpm = hrData.restingHrBpm
-        )
-        val body = BodyCompositionReader(store).read(windowDays = 30)
+        val stepsMap = src.dailySteps(startDate, today)
+        val sleepData = src.sleep(windowDays.coerceAtMost(30))
+        val dailySleep = src.dailySleep(windowDays)
+        val hrData = src.heartRate(14, userAge)
+        val exercise = src.exercise(userAge, hrData.restingHrBpm)
+        val body = src.body(30)
 
         // Per-day history for the charts (one value per day or night, no averages repeated).
-        val sleepHistory = SleepReader(store).readHistory(windowDays)
-        val exerciseDaily = ExerciseReader(store).readDaily(windowDays, userAge, hrData.restingHrBpm)
-        val leanDaily = BodyCompositionReader(store).readDaily(windowDays)
+        val sleepHistory = src.sleepHistory(windowDays)
+        val exerciseDaily = src.dailyExercise(windowDays, userAge, hrData.restingHrBpm)
+        val leanDaily = src.dailyBody(windowDays)
 
         val allDates = (stepsMap.keys + dailySleep.keys).toMutableSet()
         if (allDates.isEmpty()) {
@@ -107,7 +103,7 @@ class RealHealthRepository @Inject constructor(
         // them in the phone's local time (per night: lowest 5-min mean and spike hours).
         val zone = ZoneId.systemDefault()
         val nights = sleepHistory.sessions.flatMap { session ->
-            val readings = hrReader.readRange(session.first, session.second)
+            val readings = src.heartRateRange(session.first, session.second)
             NightSpikes.analyzeNights(readings, listOf(session), zone)
         }.groupBy { it.nightDate }.mapValues { (_, parts) ->
             parts.reduce { a, b ->

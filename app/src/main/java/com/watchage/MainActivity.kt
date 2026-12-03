@@ -53,6 +53,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             permissionManager.checkPermissions()
         }
+        // Spec health-connect-source HC-3.1: Health Connect's own permission screen, when Samsung Health is not there or was refused.
+        val askHealthConnect = registerForActivityResult(androidx.health.connect.client.PermissionController.createRequestPermissionResultContract()) {
+            lifecycleScope.launch { permissionManager.checkPermissions() }
+        }
 
         setContent {
             WatchAgeTheme {
@@ -61,6 +65,7 @@ class MainActivity : ComponentActivity() {
                     dataStore.data.map { it[DEMO_MODE_KEY] ?: false }
                 }.collectAsState(initial = false)
                 val permissionState by permissionManager.state.collectAsState()
+                val dataSource by permissionManager.source.collectAsState()
                 var isSyncing by remember { mutableStateOf(false) }
 
                 LaunchedEffect(permissionState) {
@@ -76,7 +81,13 @@ class MainActivity : ComponentActivity() {
                         isDemoMode = isDemoMode,
                         watchConnected = permissionState == PermissionManager.State.CONNECTED,
                         onGrantAccess = {
-                            scope.launch { permissionManager.requestPermissions(this@MainActivity) }
+                            scope.launch {
+                                val ok = permissionManager.requestPermissions(this@MainActivity)
+                                if (!ok && permissionManager.healthConnectAvailable()) {
+                                    val hc = com.watchage.data.health.source.HealthConnectSource
+                                    askHealthConnect.launch(if (android.os.Build.VERSION.SDK_INT >= 34) hc.PERMISSIONS + hc.BACKGROUND else hc.PERMISSIONS)
+                                }
+                            }
                         },
                         onSetDemoMode = { enabled ->
                             scope.launch {
@@ -85,7 +96,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        versionName = BuildConfig.VERSION_NAME
+                        versionName = BuildConfig.VERSION_NAME,
+                        dataSource = when (dataSource) {
+                            com.watchage.data.health.source.HealthSourceChooser.Choice.SAMSUNG -> "Samsung Health"
+                            com.watchage.data.health.source.HealthSourceChooser.Choice.HEALTH_CONNECT -> "Health Connect"
+                            com.watchage.data.health.source.HealthSourceChooser.Choice.NONE -> ""
+                        }
                     )
                 )
             }

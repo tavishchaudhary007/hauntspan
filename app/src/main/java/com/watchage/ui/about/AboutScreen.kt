@@ -134,6 +134,7 @@ fun AboutScreen(controls: AppControls, onOpenProbe: () -> Unit = {}) {
                 )
             }
             SettingRow("Version", controls.versionName.ifEmpty { "\u2014" }) {}
+            if (controls.dataSource.isNotEmpty()) SettingRow("Data from", controls.dataSource) {}
         }
 
         GlassCard(Modifier.fillMaxWidth()) {

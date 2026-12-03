@@ -54,16 +54,34 @@ class PermissionManager @Inject constructor(
         // Don't drop out of CONNECTED while re-checking: each sync re-checks, and a brief CHECKING
         // made Home flip to the first-run screen (no age) and re-started the sync in a loop.
         if (_state.value != State.CONNECTED) _state.value = State.CHECKING
-        return try {
+        val samsung = try {
             val store = getStore()
-            val granted = store.getGrantedPermissions(requiredPermissions)
-            val allGranted = granted.containsAll(requiredPermissions)
-            _state.value = if (allGranted) State.CONNECTED else State.PERMISSION_REQUIRED
-            allGranted
+            store.getGrantedPermissions(requiredPermissions).containsAll(requiredPermissions)
         } catch (e: Exception) {
-            _state.value = State.ERROR
-            false
+            false          // Samsung Health missing or not signed in: Health Connect may still work (spec health-connect-source HC-1)
         }
+        val hcAvailable = com.watchage.data.health.source.HealthConnectSource.available(context)
+        val hcGranted = hcAvailable && com.watchage.data.health.source.HealthConnectSource.granted(context)
+            .containsAll(com.watchage.data.health.source.HealthConnectSource.CORE)
+        val choice = com.watchage.data.health.source.HealthSourceChooser.choose(samsung, hcAvailable, hcGranted)
+        _source.value = choice
+        val connected = choice != com.watchage.data.health.source.HealthSourceChooser.Choice.NONE
+        _state.value = if (connected) State.CONNECTED else State.PERMISSION_REQUIRED
+        return connected
+    }
+
+    /** Spec health-connect-source HC-1: the source the next sync reads (Samsung first). */
+    private val _source = MutableStateFlow(com.watchage.data.health.source.HealthSourceChooser.Choice.NONE)
+    val source: StateFlow<com.watchage.data.health.source.HealthSourceChooser.Choice> = _source.asStateFlow()
+
+    /** Health Connect is on this phone (the permission screen can be offered when Samsung is not there). */
+    fun healthConnectAvailable(): Boolean = com.watchage.data.health.source.HealthConnectSource.available(context)
+
+    /** The source for this sync, or null when none is granted. */
+    fun activeSource(): com.watchage.data.health.source.HealthSource? = when (_source.value) {
+        com.watchage.data.health.source.HealthSourceChooser.Choice.SAMSUNG -> com.watchage.data.health.source.SamsungHealthSource(getStore())
+        com.watchage.data.health.source.HealthSourceChooser.Choice.HEALTH_CONNECT -> com.watchage.data.health.source.HealthConnectSource(context)
+        com.watchage.data.health.source.HealthSourceChooser.Choice.NONE -> null
     }
 
     suspend fun requestPermissions(activity: Activity): Boolean {
@@ -71,11 +89,11 @@ class PermissionManager @Inject constructor(
             val store = getStore()
             val granted = store.requestPermissions(requiredPermissions, activity)
             val allGranted = granted.containsAll(requiredPermissions)
-            _state.value = if (allGranted) State.CONNECTED else State.PERMISSION_REQUIRED
-            allGranted
+            if (allGranted) { _source.value = com.watchage.data.health.source.HealthSourceChooser.Choice.SAMSUNG; _state.value = State.CONNECTED; true }
+            else checkPermissions()
         } catch (e: Exception) {
-            _state.value = State.ERROR
-            false
+            // No Samsung Health: the caller offers Health Connect's own permission screen (MainActivity).
+            checkPermissions()
         }
     }
 }
