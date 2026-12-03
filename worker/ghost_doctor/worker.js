@@ -683,7 +683,7 @@ async function handleLabModal(request, env, path) {
     if (d.session) return json(429, { error: "one session at a time" });
     if (d.calls >= MODAL_CALLS_PER_DAY) return json(429, { error: "daily limit reached" });
   }
-  const resp = await proxyLab(request, env, path, { prefix: "/lab-modal", url: env.MODAL_LAB_URL, token: env.MODAL_LAB_TOKEN, timeoutMs: MODAL_TIMEOUT_MS, routes: MODAL_ROUTES });
+  const resp = await proxyLab(request, env, path, { prefix: "/lab-modal", url: env.MODAL_LAB_URL, token: env.MODAL_LAB_TOKEN, timeoutMs: MODAL_TIMEOUT_MS, routes: MODAL_ROUTES, follow: true });
   d.seen = now;
   if (opens && resp.status >= 200 && resp.status < 300) {
     d.calls += 1;
@@ -725,7 +725,9 @@ async function proxyLab(request, env, path, cfg) {
       body: hasBody ? request.body : undefined,
       duplex: hasBody ? "half" : undefined,
       signal: ctrl.signal,
-      redirect: "manual",
+      // The Colab tunnel never redirects (manual, as before). Modal answers some requests with a 307 to the same app (seen
+      // 3 Dec: every /lab-modal/health came back as a bare 307), so the Modal route follows it here, keeping the lab token.
+      redirect: cfg.follow ? "follow" : "manual",
     });
     const out = new Headers();
     for (const h of LAB_RESPONSE_HEADERS) {
