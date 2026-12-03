@@ -21,3 +21,9 @@ shared/build/
 worker/**/node_modules/
 worker/**/.wrangler/
 worker/**/.dev.vars
+
+# Spec modal-lab: never commit Modal secrets or model weights
+lab_modal/.env
+*.pt
+*.pth
+*.safetensors
