@@ -72,6 +72,7 @@ fun GhostsScreen(onBack: () -> Unit, viewModel: GhostsViewModel = hiltViewModel(
 
     LaunchedEffect(Unit) { viewModel.refresh() }
     LaunchedEffect(ar, camera) {
+        if (com.watchage.BuildConfig.DEBUG) android.util.Log.i("HauntspanAR", "[ar] screen availability=$ar camera=${if (camera) "granted" else "not granted"}")
         if (ar == ArAvailability.SUPPORTED_INSTALLED && !camera && !asked) { asked = true; askCamera.launch(Manifest.permission.CAMERA) }
     }
     DisposableEffect(Unit) { onDispose { viewModel.stopMusic() } }

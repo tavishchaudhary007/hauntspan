@@ -40,7 +40,10 @@ import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
+import androidx.compose.runtime.DisposableEffect
+import com.watchage.BuildConfig
 import com.watchage.R
+import com.watchage.ghosts.ArLog
 import com.watchage.ghosts.Ghost
 import com.watchage.ghosts.GhostConstants
 import com.watchage.ghosts.GhostMotion
@@ -68,6 +71,31 @@ import kotlinx.coroutines.delay
 import kotlin.math.sin
 
 private const val ASPECT = 413f / 768f
+
+/** The phone's thermal state by name, for the debug [ar] log ("n/a" before Android 10). */
+private fun thermalName(context: android.content.Context): String {
+    if (android.os.Build.VERSION.SDK_INT < 29) return "n/a"
+    val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager ?: return "n/a"
+    return when (pm.currentThermalStatus) {
+        android.os.PowerManager.THERMAL_STATUS_NONE -> "NONE"
+        android.os.PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+        android.os.PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+        android.os.PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+        android.os.PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+        android.os.PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+        android.os.PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+        else -> "n/a"
+    }
+}
+
+private fun trackableKind(t: com.google.ar.core.Trackable?): String = when (t) {
+    null -> "none"
+    is Plane -> "plane"
+    is com.google.ar.core.DepthPoint -> "depth"
+    is com.google.ar.core.Point -> "point"
+    is com.google.ar.core.InstantPlacementPoint -> "instant"
+    else -> t.javaClass.simpleName
+}
 
 /** The coach line shown over the camera (spec bedroom-ghosts BG-3.2, BG-5). */
 private enum class Hint(val text: String?) {
@@ -104,6 +132,11 @@ fun ArBedroom(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    // Spec ar-solid task 1: debug-only measurement lines ("[ar] ..."), one summary per visit. Silent in release builds.
+    val arLog = remember { ArLog(BuildConfig.DEBUG, SystemClock::elapsedRealtime, { android.util.Log.i("HauntspanAR", it) }, { thermalName(context) }) }
+    val anchorRef = remember { arrayOfNulls<com.google.ar.core.Anchor>(1) }
+    val logPlanes = remember { intArrayOf(0, 0) }          // [last plane count, frame counter]
+    DisposableEffect(Unit) { arLog.open(); onDispose { arLog.summary("left") } }
     val minTouch = with(LocalDensity.current) { 48.dp.toPx() }
     val engine = rememberEngine()
     val modelLoader = rememberModelLoader(engine)
@@ -159,11 +192,16 @@ fun ArBedroom(
      * User update 3 Dec: a tap (or "Place ghosts here", at the centre) puts the ghosts down on whatever is there: a found surface
      * first, then a depth or feature point, then ARCore's instant placement about 1 m away, which needs no surface at all.
      */
-    fun placeAt(frame: Frame, x: Float, y: Float): Boolean {
-        val hit = frame.hitTest(x, y).firstOrNull { it.isValid(depthPoint = true, point = true) }
-            ?: frame.hitTestInstantPlacement(x, y, GhostConstants.INSTANT_DISTANCE_M).firstOrNull()
-        val anchor = hit?.createAnchorOrNull() ?: return false
+    fun placeAt(frame: Frame, x: Float, y: Float, via: String): Boolean {
+        val real = frame.hitTest(x, y).firstOrNull { it.isValid(depthPoint = true, point = true) }
+        val hit = real ?: frame.hitTestInstantPlacement(x, y, GhostConstants.INSTANT_DISTANCE_M).firstOrNull()
+        if (hit == null) { arLog.hit("any", false); return false }
+        arLog.hit(if (real != null) trackableKind(hit.trackable) else "instant", true, hit.trackable.trackingState.name, hit.distance)
+        val anchor = hit.createAnchorOrNull()
+        if (anchor == null) { arLog.hit("anchor", false); return false }
+        anchorRef[0] = anchor
         place(anchor)
+        arLog.placed(via)
         return true
     }
 
@@ -186,8 +224,17 @@ fun ArBedroom(
             cameraNode = cameraNode,
             planeRenderer = placedAt == 0L,
             onTrackingFailureChanged = { failure = it },
+            onSessionCreated = { arLog.sessionCreated() },
+            onSessionResumed = { arLog.sessionResumed() },
+            onSessionPaused = { arLog.sessionPaused() },
+            onSessionFailed = { arLog.sessionFailed(it) },
             onSessionUpdated = { session, frame ->
                 frameRef[0] = frame
+                if (BuildConfig.DEBUG) {
+                    // Debug only: the plane count is scanned every 10th frame (the scan is not free), the rest every frame.
+                    if (logPlanes[1]++ % 10 == 0) logPlanes[0] = session.getAllTrackables(Plane::class.java).count { it.trackingState == TrackingState.TRACKING }
+                    arLog.frame(frame.camera.trackingState.name, frame.camera.trackingFailureReason.name, logPlanes[0], anchorRef[0]?.trackingState?.name)
+                }
                 if (placedAt == 0L) {
                     val found = session.getAllTrackables(Plane::class.java)
                         .any { it.trackingState == TrackingState.TRACKING && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
@@ -222,7 +269,7 @@ fun ArBedroom(
                 onSingleTapConfirmed = { e, _ ->
                     val frame = frameRef[0] ?: return@rememberOnGestureListener
                     if (placedAt == 0L) {
-                        placeAt(frame, e.x, e.y)
+                        placeAt(frame, e.x, e.y, "tap")
                     } else if (ghosts.firstOrNull() != null) {
                         // Tap on a ghost: project each one to the screen and pick the front-most hit.
                         val cam = frame.camera
@@ -249,7 +296,7 @@ fun ArBedroom(
         // User update 3 Dec: one big button that always works, so the user never has to find a surface (instant placement).
         if (placedAt == 0L) {
             androidx.compose.material3.Button(
-                onClick = { frameRef[0]?.let { placeAt(it, viewSize[0] / 2f, viewSize[1] * 0.6f) } },
+                onClick = { frameRef[0]?.let { placeAt(it, viewSize[0] / 2f, viewSize[1] * 0.6f, "button") } },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp).heightIn(min = 56.dp)
                     .semantics { contentDescription = "Place ghosts here, in front of the camera" },
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xE6FFB04A), contentColor = Color(0xFF1A1020)),
