@@ -1,6 +1,12 @@
 package com.watchage.ui.trends.ghosts
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +58,46 @@ fun GhostCard(
                 colors = ButtonDefaults.buttonColors(containerColor = Premium.Lamp, contentColor = Premium.Void)
             ) { Text(if (busy) "Tuning the organ…" else if (playing) "Play it again" else "Play this night's Requiem") }
             OutlinedButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close", color = Premium.TextPrimary) }
+        }
+    }
+}
+
+/**
+ * The tapped ghost's card over the AR camera (user update 3 Dec): frosted glass, the same lines, no Requiem button, and a close
+ * button in the top right corner. The camera is drawn on its own surface, which Compose cannot blur, so the glass is a frosted tint
+ * with a light edge and a top highlight rather than a live blur of the room.
+ */
+@Composable
+fun GhostGlassCard(g: Ghost, of: Int, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val zone = remember { ZoneId.systemDefault() }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+    androidx.compose.foundation.layout.Box(
+        modifier.fillMaxWidth()
+            .clip(shape)
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(androidx.compose.ui.graphics.Color(0x52FFFFFF), androidx.compose.ui.graphics.Color(0x33B79CFF), androidx.compose.ui.graphics.Color(0x4D1B1021))))
+            .background(androidx.compose.ui.graphics.Color(0x33140C1C))
+            .border(1.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(androidx.compose.ui.graphics.Color(0x99FFFFFF), androidx.compose.ui.graphics.Color(0x26FFFFFF))), shape)
+    ) {
+        androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(start = 18.dp, top = 16.dp, end = 56.dp, bottom = 18.dp)) {
+            Text("Ghost ${g.number} of $of", style = PremiumType.Section.copy(color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f)))
+            Text(GhostText.line(g, zone), style = PremiumType.CardTitle.copy(color = androidx.compose.ui.graphics.Color.White))
+            Spacer(Modifier.height(8.dp))
+            val body = PremiumType.Body.copy(color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.92f))
+            Text("${GhostText.date(g, zone)}, at ${GhostText.spikeTime(g, zone)}", style = body)
+            Text(GhostText.peakVsBaseline(g), style = body)
+            Text("Lasted ${GhostText.duration(g)}", style = body)
+        }
+        androidx.compose.material3.IconButton(
+            onClick = onClose,
+            modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd).padding(4.dp).size(48.dp)
+        ) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.size(32.dp).clip(androidx.compose.foundation.shape.CircleShape).background(androidx.compose.ui.graphics.Color(0x40FFFFFF))
+                    .border(1.dp, androidx.compose.ui.graphics.Color(0x66FFFFFF), androidx.compose.foundation.shape.CircleShape),
+                contentAlignment = androidx.compose.ui.Alignment.Center
+            ) {
+                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Close, contentDescription = "Close", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }

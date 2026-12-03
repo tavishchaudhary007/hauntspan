@@ -90,8 +90,8 @@ fun GhostsScreen(onBack: () -> Unit, viewModel: GhostsViewModel = hiltViewModel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 selected?.let { g ->
-                    GhostCard(g, (scene as? GhostScene.Haunted)?.ghosts?.size ?: 1, busy, playingNight == g.nightEndMs,
-                        onPlay = { viewModel.playRequiem(g) }, onClose = { selected = null; viewModel.stopMusic() })
+                    // User update 3 Dec: frosted glass, no Requiem button, close in the top right.
+                    GhostGlassCard(g, (scene as? GhostScene.Haunted)?.ghosts?.size ?: 1, onClose = { selected = null; viewModel.stopMusic() })
                 }
                 if (scene is GhostScene.Friendly) Text(GhostText.FRIENDLY, style = PremiumType.CardTitle, modifier = Modifier.background(Color(0xB3000000)).padding(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
