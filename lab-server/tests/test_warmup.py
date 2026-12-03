@@ -10,6 +10,12 @@ from server import create_app
 from test_server import AUTH, TOKEN, FakeModels, ready
 
 
+@pytest.fixture(autouse=True)
+def _warmup_on(monkeypatch):
+    """The warm-up is off by default since 3 Dec (LAB_WARMUP=1 turns it on); these tests are about it, so it is on."""
+    monkeypatch.setenv("LAB_WARMUP", "1")
+
+
 class Spy(FakeModels):
     def __init__(self, fail=False):
         super().__init__()

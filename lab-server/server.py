@@ -827,6 +827,11 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     p.unlink(missing_ok=True)
 
     def start_warmup(s: Session) -> None:
+        # Fix 3 Dec (Colab log oZvcIw): the warm-up runs right after setup, which is exactly when the user calls. Its voice once ran
+        # away to 21 s (527 frames, a 79 s motion stage that cannot stop half way) and the first call line waited 140 s. It saves
+        # about 10 s on the first line, so it is off unless LAB_WARMUP=1.
+        if os.environ.get("LAB_WARMUP", "0") != "1":
+            return
         threading.Thread(target=warm_up, args=(s,), daemon=True, name="warmup").start()
 
     def make_voice(s: Session, tl: str, text: str, key: str, progress: dict | None, tag: str, raw_take: Path | None, lane) -> Path:

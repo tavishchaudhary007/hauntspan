@@ -89,6 +89,7 @@ class SlowLip(FakeModels):
 def test_a_call_line_does_not_wait_for_the_warm_up_line(tmp_path, monkeypatch):
     """Seen on Colab 3 Dec: the warm-up line (and its batch probe) held the render lock and a call line waited 105 s."""
     monkeypatch.setattr(server, "BG_QUIET_S", 0.5)
+    monkeypatch.setenv("LAB_WARMUP", "1")
     flags.reset()
     import server as srv
     c = TestClient(create_app(SlowLip(), SessionStore(tmp_path / "s"), TOKEN, sentence_timeout=30.0))
@@ -102,3 +103,17 @@ def test_a_call_line_does_not_wait_for_the_warm_up_line(tmp_path, monkeypatch):
     assert took < 4.0, f"the call line waited {took:.1f} s for the warm-up"
     h = c.get("/health", headers=AUTH).json()
     assert h["warmup"]["state"] in ("pending", "done")   # it gave way (or had finished); it never failed the call
+
+
+def test_by_default_there_is_no_warm_up_so_the_first_call_line_starts_at_once(tmp_path, monkeypatch):
+    """Colab log oZvcIw 3 Dec: a runaway warm-up voice (527 frames) made a 79 s motion stage and the first call line waited 140 s."""
+    monkeypatch.delenv("LAB_WARMUP", raising=False)
+    flags.reset()
+    models = SlowLip()
+    c = TestClient(create_app(models, SessionStore(tmp_path / "s"), TOKEN, sentence_timeout=30.0))
+    sid, _ = ready(c)
+    assert c.get("/health", headers=AUTH).json()["warmup"]["state"] == "pending"
+    t0 = time.time()
+    r = c.post("/speak", json={"session_id": sid, "timeline": "as_is", "sentences": ["Straight away."], "request_id": "d-1"}, headers=AUTH)
+    assert [json.loads(x) for x in r.text.splitlines() if x.strip()][0]["url"]
+    assert time.time() - t0 < 3.0
