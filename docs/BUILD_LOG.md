@@ -705,3 +705,34 @@ No GPU on this PC, so these are built as flags that are all OFF by default, with
 - Kept: `frame_queue` ON; `vae_fast` and `overlap_composite` OFF (code and flags kept); `gpu_pack` OFF until the user's new pack check.
 - `/selfcheck` takes `session_id: "latest"` (the newest finished session), so the pipeline check can run on Modal, where the benchmark cell cannot read the session folders. Modal gets all of this with the next `modal deploy` (the image copies lab-server). Overlap on Modal (8 CPUs) is decided from that check; no CPU or RAM change.
 - Lab tests 212 pass. Lab zip rebuilt.
+
+### 4 Dec: pack visible-colour check, batch 8, avatar setup time (Colab T4)
+- **GPU pack (`pack`, new zip):** CPU 0.605 s, GPU 0.153 s for 25 frames. Matte half max 1 level. Colour where the matte shows it: max 52, mean 1.04, **1.48 % of the person's pixels differ by more than 8 levels** (0.46 % over the whole frame). That is about 3x the frame-wide share, so the difference sits on the person, not only in hidden pixels. Decision: `gpu_pack` stays OFF (a measured, visible-area difference; the rule is no visible loss). A fix to match the CPU resize exactly would be its own task.
+- **Batch 8 against 16 (task 18b), by the full-sentence baseline:** batch 8 (frame queue on), run 2 (warm): 77 frames, lip sync stage 14.8 s = 0.192 s a frame. Batch 16, warm: 0.156 s a frame (pipeline check, frame queue on, 106 frames, 16.5 s). Batch 8 is about 23 % slower per frame. The VAE check's 8 % gain does not show up in the whole sentence (more UNet calls: x10 against x7 for a similar length). Decision: **batch 16 stays.** The sentences differ, so the comparison is per frame.
+- **Avatar prep (task 14) setup time:** `[avatar] as_is ready in 31.4 s` before "ready" (first future), `fixed ready in 19.8 s (background)`. Lip-sync bases: `as_is 41.9 s`, `fixed 34.4 s`. So avatar prep adds about 31 s to the time before the call can start on the T4; the second future's 20 s runs after "ready".
+
+### 4 Dec: task 19, Gemini's first-sentence gap (log only)
+- `LabController`: on every Gemini turn that follows the end of the user's speech, one line `LabCall: timing: gemini gap: first text <ms> ms, whole reply <ms> ms after the user stopped (turn N)`. The lab gets the reply only when the turn is complete, so "whole reply" is the gap the call feels. No behaviour change. SP-15 is built only if the median gap over 1 s, once measured on the phone.
+
+### 4 Dec: picture in picture showed no person (lab call)
+- Cause: in PiP the window is small (about 9:16, a few hundred px tall) but the call still reserved the 168 dp controls band, the navigation bar and the status-bar head margin. The call area's bottom went above the window's top, so the person was framed off screen.
+- Fix (`LabScreens.kt`, display only): in PiP the whole window is the call area (no controls band, no bars) and the head margin is 4 dp. Full-screen framing is unchanged. The on-device call was not affected (it fills the screen with the photo). Built; not checked on the phone (none connected).
+
+### 4 Dec: task 21, per-stage table and Modal price
+Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache on, batch 16); voice from the 4 Dec baselines, lip sync from the pipeline check:
+
+| Stage | Seconds | Share |
+|---|---|---|
+| Voice (Chatterbox t3 + s3gen) | 3.8-5.4 | 25 % |
+| Aged voice | 0.3 | 2 % |
+| UNet | 1.6 | 9 % |
+| VAE decode | 7.8 | 41 % |
+| Blend | 0.9 | 5 % |
+| Pack (CPU, cached matte) | 2.5 | 14 % |
+| Encode + audio | 1.0 | 6 % |
+| **Total, 4.3 s of speech** | **about 18-19** | |
+
+- Before round 2 the same sentence was about 22 s (17.0 s lip sync + voice). The VAE decode is now nearly half of the line and no option made it faster.
+- **Modal price** (modal.com/pricing did not load here; rates from copies of it checked Nov 2026: [dailytech.ai](https://dailytech.ai/serverless-gpu-pricing/), [dev.to](https://dev.to/viswaretas_kotra/how-does-modal-pricing-work-for-training-and-fine-tuning-4k96)): L4 $0.000222/s, CPU $0.0000131 per physical core-second, memory $0.00000222 per GiB-second. Our container (8 cores, 32 GiB) is about **$0.000398/s, $1.43 an hour**, billed while it is up, idle included.
+- Per sentence, if the L4 is as fast as the T4: about $0.0072 (18 s) against $0.0088 (22 s) before. The 10 min idle window after the last request is about $0.24 per scale-down, the largest single item of a short call.
+- **Not measured:** Modal billed seconds (needs the Modal usage page after a deployed call) and L4 stage times. Modal has not been redeployed with round 2 yet (`modal deploy lab_modal/app.py`), and its overlap check is still to run.

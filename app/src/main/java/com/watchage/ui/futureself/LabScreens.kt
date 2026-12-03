@@ -363,16 +363,21 @@ fun LabCallContent(
         val wPx = with(density) { maxWidth.toPx() }; val hPx = with(density) { maxHeight.toPx() }
         // RC-2: the person fitted above the controls' reserved height (a fixed 168 dp over the navigation bar, so the
         // layout never waits for a measurement), never cropped, never above 1.0x.
-        val nav = androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(density).toFloat()
-        val controlsTop = hPx - nav - with(density) { CONTROLS_DP.dp.toPx() }
+        // Picture in picture: the window is tiny and shows no controls, bars or status line. Reserving 168 dp there pushed the
+        // call area above the window's top, so the person was drawn off screen (user report 4 Dec). In PiP the whole window is
+        // the call area.
+        val nav = if (inPip) 0f else androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(density).toFloat()
+        val controlsTop = if (inPip) hPx else hPx - nav - with(density) { CONTROLS_DP.dp.toPx() }
         val fit = remember(person, wPx, hPx, controlsTop, sourceHeight) { com.watchage.futureself.CallFraming.labPerson(wPx, hPx, controlsTop, person, sourceH = sourceHeight) }
         val screenPerson = person?.let { fit.box(it) }
         // Spec real-call-framing (3 Dec): the person is drawn bigger and higher (one fit for every clip of the call, set before the
         // first frame). The pumpkin seat, the backdrop crop and the colour grade keep using [fit] above, so they do not move or change.
-        val statusTop = androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat()
-        val faceFit = remember(fit, person, wPx, hPx, controlsTop, sourceHeight, statusTop) {
+        val statusTop = if (inPip) 0f else androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat()
+        val faceFit = remember(fit, person, wPx, hPx, controlsTop, sourceHeight, statusTop, inPip) {
             with(density) {
-                com.watchage.futureself.CallFraming.labFace(fit, wPx, hPx, controlsTop, person, headTopPx = statusTop + FACE_HEAD_TOP_DP.dp.toPx(),
+                // In PiP there is no age or timer above the head, so only a small margin is kept.
+                val headTop = statusTop + (if (inPip) 4.dp else FACE_HEAD_TOP_DP.dp).toPx()
+                com.watchage.futureself.CallFraming.labFace(fit, wPx, hPx, controlsTop, person, headTopPx = headTop,
                     edgeMarginPx = com.watchage.futureself.Handheld.MAX_PX + 4.dp.toPx(), sourceH = sourceHeight).also {
                     if (!inspection) android.util.Log.i("LabCall", "framing: scale ${"%.2f".format(fit.scale)} -> ${"%.2f".format(it.fit.scale)}, face centre ${(it.faceCenterY / controlsTop * 100).toInt()}% of the call area, ${it.limit}")
                 }.fit

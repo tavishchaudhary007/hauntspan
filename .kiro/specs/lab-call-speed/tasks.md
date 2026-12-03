@@ -31,10 +31,10 @@ One task at a time. Each: measure before and after (3 runs, median, cold and war
 - [x] 13. Prerender fault: `background_render` counts only real give-ways, waits against a 600 s deadline, logs the real reason. Test with a lock held 60 s.
 - [x] 14. Avatar prep at setup (SP-10), flag `avatar_prep` (on). Built and tested on the PC; the added setup seconds on Colab and Modal are not measured yet (`[avatar] ... ready in N s`).
 - [x] 15. VAE decode (SP-11): measured 4 Dec on the T4, no option faster (decode is the whole cost, the copy is 0.001 s). `vae_fast` stays OFF.
-- [~] 16. Matte cache ON by default (4 Dec: -2.0 s per 106-frame line; the user checked the three side-by-side pictures and saw no difference at the mouth, jaw, hair, silhouette or edges). Uncached path kept as the fallback. GPU pack (-1.35 s) stays OFF until the user's new `pack` check (colour difference where the matte shows it).
+- [x] 16. Matte cache ON by default (4 Dec: -2.0 s per 106-frame line; the user checked the three side-by-side pictures and saw no difference at the mouth, jaw, hair, silhouette or edges). Uncached path kept as the fallback. GPU pack stays OFF: the 4 Dec visible-colour check found 1.48 % of the person's pixels over 8 levels (max 52).
 - [x] 17. Frame queue ON by default (4 Dec: -0.5 s, 0.8 GB less VRAM, one lossy step fewer). Old video path kept as the fallback.
 - [~] 18. Overlap: OFF by default (T4: -0.35 s, 2 %, under the 10 % rule). Flag and code kept. Modal (8 CPUs) to be measured with `/selfcheck name=pipeline session_id=latest`; turned on there (lab_modal ENV) only on a meaningful win at no cost or quality loss.
-- [ ] 18b. Batch 8 against 16 for the UNet and decode, by the full-sentence baseline (not the VAE check). Adopt only on a full-sentence win.
-- [ ] 19. Measure Gemini's first-sentence gap (log only); build SP-15 only if the median gap is over 1 s.
+- [x] 18b. Batch 8 against 16 by the full-sentence baseline (4 Dec): batch 8 0.192 s a frame against 0.156 s for 16 (23 % slower). Batch 16 stays.
+- [~] 19. Gemini's first-sentence gap: the log line is in (`timing: gemini gap ...`). Waiting for phone calls to read the median; SP-15 only if it is over 1 s.
 - [ ] 20. 20 fps experiment (SP-16): not approved.
-- [ ] 21. Lab zip, Modal redeploy, per-stage table and billed-seconds comparison in BUILD_LOG, final commits.
+- [~] 21. Per-stage table and Modal price in BUILD_LOG (4 Dec). Left: the user's `modal deploy`, the Modal overlap check, and Modal billed seconds from its usage page.

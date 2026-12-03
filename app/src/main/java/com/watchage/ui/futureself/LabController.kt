@@ -666,12 +666,14 @@ class LabController(
         }
     }
 
+    @Volatile private var firstTextAt = 0L
+
     private val events = object : LiveEvents {
         override fun onModel(model: String, fallbackReason: String?) =
             LabLog.i("gemini", if (fallbackReason == null) "model $model" else "fallback to $model: $fallbackReason")
         override fun onState(state: LiveState) = set { it.copy(callState = state) }
         override fun onCaption(fromUser: Boolean, text: String) = caption(fromUser, text)
-        override fun onText(text: String) { synchronized(reply) { reply.append(text) } }
+        override fun onText(text: String) { synchronized(reply) { if (reply.isEmpty()) firstTextAt = SystemClock.elapsedRealtime(); reply.append(text) } }
         override fun onSetupComplete(model: String, ms: Long) = LabLog.i("gemini", "setupComplete ${ms} ms after the socket opened ($model)")
         override fun onTurnComplete() {
             val text = synchronized(reply) { reply.toString().also { reply.setLength(0) } }.trim()
@@ -683,6 +685,12 @@ class LabController(
             LabLog.i("gemini", "turn $gturn: ${text.length} chars, after user speech ${if (afterSpeech) "yes" else "no"}" +
                 (if (last != 0L) " (last mic speech ${(now - last) / 1000.0} s ago)" else " (no mic speech yet)") +
                 ", clip playing ${if (echo.playing) "yes" else "no"}, answer pending ${if (inflight.active()) "yes" else "no"}")
+            // Task 19 (lab-call-speed, log only): Gemini's gap after the user stops talking, to its first text and to the whole
+            // reply (the lab gets the reply only when the turn is complete). Counted only when the turn follows a speech end.
+            val first = firstTextAt; firstTextAt = 0L
+            if (text.isNotEmpty() && !userSpeaking && last != 0L && first >= last) {
+                LabLog.i("timing", "gemini gap: first text ${first - last} ms, whole reply ${now - last} ms after the user stopped (turn $gturn)")
+            }
             if (text.isEmpty()) { scope.launch { emptyScript() }; return }
             // Fix 3 Dec: a T4 needs 33-42 s for one sentence, and Gemini's next turn often came sooner, so each turn cancelled the
             // last and nothing ever played. Now a turn that arrives while an answer is still being made waits (only the newest),
