@@ -280,14 +280,16 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"bad batch size {e.args[0]}") from e
 
-    SELF_CHECKS = {"source_cache": "check_source_cache", "fast_prep": "check_fast_prep"}
+    # name -> (the models' method, whether it also takes the session's voice)
+    SELF_CHECKS = {"source_cache": ("check_source_cache", False), "fast_prep": ("check_fast_prep", False), "fp16": ("check_fp16", True)}
 
     @app.post("/selfcheck", dependencies=[Depends(auth)])
     def selfcheck(req: SelfCheckRequest) -> dict:
         """Spec lab-call-speed: a local check the benchmark cell asks for, run on one session's face (not in the Worker's list).
         source_cache: the same face and motion track rendered with the LivePortrait source cache off and on, frames compared."""
         s = session_or_404(req.session_id)
-        method = SELF_CHECKS.get(req.name)
+        entry = SELF_CHECKS.get(req.name)
+        method, wants_voice = entry if entry else (None, False)
         if method is None:
             raise HTTPException(status_code=400, detail=f"unknown check {req.name}")
         fn = getattr(models, method, None)
@@ -302,7 +304,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         if not s.render_lock.acquire(timeout=60):
             raise HTTPException(status_code=409, detail="a request is rendering")
         try:
-            return gpu.submit(fn, face, life.track(2.0, life.FPS, 7, 0.5), work).result()
+            args = (face, life.track(2.0, life.FPS, 7, 0.5), work) + ((s.voice,) if wants_voice else ())
+            return gpu.submit(fn, *args).result()
         finally:
             s.render_lock.release()
             shutil.rmtree(work, ignore_errors=True)

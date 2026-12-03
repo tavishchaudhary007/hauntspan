@@ -96,6 +96,12 @@ class RealModels:
         """SP-3 self-check (cell 7d): the same line with the LivePortrait source cache off and on, frames compared."""
         return self.animator.check_source_cache(face, track, workdir)
 
+    def check_fp16(self, face, track, workdir, voice):
+        """SP-2 self-check (cell 7d): the same line in float32 and in float16, numbers and WAVs."""
+        if not hasattr(self.voice_model, "check_fp16"):
+            raise RuntimeError("the fp16 check needs the Chatterbox voice")
+        return self.voice_model.check_fp16(voice, workdir)
+
     def get_batches(self):
         return self.lips.get_batches()
 
