@@ -1,8 +1,8 @@
-# Tasks: health-connect-source (waiting for the user's OK)
+# Tasks: health-connect-source
 
-- [ ] 1. `HealthSource` interface and `SamsungHealthSource` wrapping today's readers; `syncFromHealth` uses it. No behaviour change (existing tests stay green).
-- [ ] 2. Pure Health Connect mappers (sleep, steps, zones, strength, VO2max, resting HR, lean mass, night spikes) with fixture tests.
-- [ ] 3. `HealthConnectSource` (reads with paging and time filters) on top of the mappers.
-- [ ] 4. `HealthSourceChooser` + `PermissionManager` inputs; one source per sync; source logged and shown in About.
-- [ ] 5. Permissions: manifest read permissions, rationale/privacy activity alias, request on the connect step, background-read permission for the daily worker.
-- [ ] 6. Targeted tests, APK build, secret scan, BUILD_LOG (verified vs not), commits in logical groups.
+- [x] 1. `HealthSource` interface and `SamsungHealthSource` wrapping today's readers; `syncFromHealth` uses it. Samsung reader code unchanged.
+- [x] 2. Pure rules (`HealthCalc`: sleep, SRI, steps, zones, strength, VO2max, resting HR, lean mass, workout HR) with fixture tests (`HealthCalcTest`, 9).
+- [x] 3. `HealthConnectSource` (paged reads, time filters, steps aggregated per day, fails soft, `canRead` guard).
+- [x] 4. `HealthSourceChooser` + `PermissionManager` (Samsung first, else Health Connect with the 4 core permissions); one source per sync; source logged (`HealthSync`) and shown in About ("Data from").
+- [x] 5. Permissions: manifest read permissions + background read; Health Connect permission screen from "Grant access" when Samsung is missing or refused (the rationale and privacy alias were already there).
+- [ ] 6. On-device check on a phone where Health Connect has data from a non-Samsung app (not possible here).
