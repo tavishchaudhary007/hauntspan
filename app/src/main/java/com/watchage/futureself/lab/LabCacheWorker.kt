@@ -11,6 +11,7 @@ import androidx.work.WorkerParameters
 import android.os.SystemClock
 import androidx.hilt.work.HiltWorker
 import com.watchage.data.HealthRepository
+import com.watchage.dataStore
 import com.watchage.futureself.FutureAges
 import com.watchage.futureself.Timeline
 import dagger.assisted.Assisted
@@ -40,7 +41,8 @@ class LabCacheWorker @AssistedInject constructor(
         val sync = LabCacheSync(applicationContext, lab)
         // PC-9.1 gate: today's looks ages come from the very same function the Future Self screen uses, from the same
         // inputs. Without them the job does nothing: no lab build on a guessed age.
-        val today = runCatching { FutureAges.today(repository.observeAll().first(), LocalDate.now()) }.getOrNull()
+        val savedAge = runCatching { applicationContext.dataStore.data.first()[com.watchage.CHRONOLOGICAL_AGE_KEY] }.getOrNull()
+        val today = runCatching { FutureAges.today(repository.observeAll().first(), LocalDate.now(), savedAge = savedAge) }.getOrNull()
         if (today == null) { LabLog.i("cache", "background build skipped: today's looks ages are not available"); return Result.success() }
         val chron = today.chronological.coerceIn(10.0, 110.0)
         val ages = LabConstants.TIMELINES.associateWith { id -> today.looks.getValue(Timeline.entries.first { it.id == id }).looksAge.coerceIn(10.0, 110.0) }

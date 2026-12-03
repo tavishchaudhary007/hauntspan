@@ -36,7 +36,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -502,8 +505,17 @@ private fun PartCard(r: PartReading, onOpenMetric: (String) -> Unit, onClose: ()
         PartState.NO_DATA -> null
     }
     HauntedCard(Modifier.fillMaxWidth(), state = cardState) {
-        Text(r.part.label.uppercase(), style = PremiumType.Section)
-        Text(r.habitName, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+      Box(Modifier.fillMaxWidth()) {
+        // A cross in the top left corner closes the card (user update 3 Dec: replaces the "Close" button).
+        IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).offset((-12).dp, (-12).dp).size(40.dp)
+            .semantics { contentDescription = "Close" }) {
+            Text("\u2715", color = Premium.TextSecondary, fontSize = 18.sp)
+        }
+        Column(Modifier.fillMaxWidth().padding(start = 28.dp)) {
+          Text(r.part.label.uppercase(), style = PremiumType.Section)
+          Text(r.habitName, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+        }
+      }
         Spacer(Modifier.height(8.dp))
         if (r.state == PartState.NO_DATA) {
             Text("Not enough data yet", style = PremiumType.Body)
@@ -513,9 +525,8 @@ private fun PartCard(r: PartReading, onOpenMetric: (String) -> Unit, onClose: ()
             CardRow("Years", MonsterModel.yearsShort(r.years))
         }
         CardRow("State", r.state.label.replaceFirstChar { it.uppercase() }, stateColor, labNotes = true)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             TextButton(onClick = { onOpenMetric(r.part.metricKey) }) { Text("Open in Breakdown", color = Premium.Lamp) }
-            TextButton(onClick = onClose) { Text("Close", color = Premium.TextSecondary) }
         }
     }
 }

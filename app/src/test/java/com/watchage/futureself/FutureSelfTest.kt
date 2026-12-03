@@ -117,6 +117,16 @@ class FutureSelfTest {
         for (t in direct.keys) assertEquals(direct.getValue(t).looksAge, today.looks.getValue(t).looksAge, 0.0)
     }
 
+    /** Fix 3 Dec: the age the user set in the app wins over the synced rows' age (the health profile's), like Home. */
+    @Test fun theAgeSetInTheAppWinsOverTheSyncedRows() {
+        val snaps = fixture()
+        val day = LocalDate.of(2026, 11, 30)
+        val today = FutureAges.today(snaps, day, savedAge = 24.0)!!
+        assertEquals(24.0, today.chronological, 0.0)
+        assertEquals(33.0, FutureAges.today(snaps, day, savedAge = null)!!.chronological, 0.0)
+        assertEquals(33.0, FutureAges.today(snaps, day, savedAge = 3.0)!!.chronological, 0.0)     // a silly value is ignored
+    }
+
     /** No data: nothing is computed, so the background build has no age to guess (it skips). */
     @Test fun todayIsNullWithoutData() {
         assertEquals(null, FutureAges.today(emptyList(), LocalDate.of(2026, 11, 30)))

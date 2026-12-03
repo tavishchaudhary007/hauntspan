@@ -241,7 +241,8 @@ class FutureSelfViewModel @Inject constructor(
     private suspend fun prepare() {
         val snapshots = repository.observeAll().first()
         // The same call the background lab build uses (spec lab-call-phone-cache PC-9.1).
-        val today = withContext(Dispatchers.Default) { FutureAges.today(snapshots, LocalDate.now()) { lastNight() } }
+        val savedAge = runCatching { context.dataStore.data.first()[com.watchage.CHRONOLOGICAL_AGE_KEY] }.getOrNull()
+        val today = withContext(Dispatchers.Default) { FutureAges.today(snapshots, LocalDate.now(), { lastNight() }, savedAge) }
         if (today == null) { set { it.copy(phase = Phase.CALIBRATING) }; return }
         chronological = today.chronological
         val looks = today.looks

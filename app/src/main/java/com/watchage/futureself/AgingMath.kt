@@ -121,8 +121,11 @@ object FutureAges {
         snapshots: List<com.watchage.data.db.HealthSnapshot>,
         today: java.time.LocalDate,
         lastNight: suspend () -> com.watchage.core.night.NightResult? = { null },
+        savedAge: Double? = null,
     ): Today? {
-        val chron = snapshots.maxByOrNull { it.date }?.chronologicalAge ?: return null
+        // The age the user set in the app (Home, "Your age") wins, as on Home; the synced rows can carry the health profile's age
+        // (fix 3 Dec: the call showed 35 from the profile while the app's age was different).
+        val chron = savedAge?.takeIf { it in 10.0..110.0 } ?: snapshots.maxByOrNull { it.date }?.chronologicalAge ?: return null
         val ctx = com.watchage.network.tools.ToolContext(snapshots, chron, today, lastNight)
         val r = ctx.result as? AgeResult.Computed ?: return null
         val reg = ToolRegistry(ctx)
