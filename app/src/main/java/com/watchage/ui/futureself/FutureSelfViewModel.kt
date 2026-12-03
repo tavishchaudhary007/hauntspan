@@ -308,7 +308,20 @@ class FutureSelfViewModel @Inject constructor(
         micOk = micAllowed
         viewModelScope.launch {
             val demo = _ui.value.demo && FutureSelfDemo.available(context)
-            labMode = demo || (labConfigured && micAllowed && lab.ready())
+            labMode = demo
+            if (!demo && labConfigured && micAllowed) {
+                // User update 3 Dec: when Colab is up, never the candlelight call. Show the candle loading screen while the lab
+                // is awake but busy (up to LAB_WAIT_MS); only a lab that does not answer at all goes to the on-device call.
+                set { it.copy(phase = Phase.LOADING) }
+                val until = SystemClock.elapsedRealtime() + LAB_WAIT_MS
+                var r = lab.readiness()
+                while (r == LabController.Readiness.WAIT && SystemClock.elapsedRealtime() < until) {
+                    delay(3000)
+                    r = lab.readiness()
+                }
+                labMode = r == LabController.Readiness.READY
+                if (r == LabController.Readiness.WAIT) com.watchage.futureself.lab.LabLog.i("call", "lab awake but not ready after ${LAB_WAIT_MS / 1000} s: candlelight call")
+            }
             // Spec future-self-reuse-recording RU-2.1: the lab is awake but holds no session for this phone, and the
             // saved take is valid: generate the call from it (brewing screen) instead of falling back.
             if (!labMode && labConfigured && micAllowed && !lab.hasSession() && lab.canReuse() &&
@@ -568,5 +581,7 @@ class FutureSelfViewModel @Inject constructor(
     companion object {
         private val PREPARED_FOR = stringPreferencesKey("future_self_prepared_for")
         val DEMO_FLAG = booleanPreferencesKey("future_self_demo")
+        /** How long the candle loading screen waits for an awake but busy lab before the on-device call. */
+        private const val LAB_WAIT_MS = 120_000L
     }
 }

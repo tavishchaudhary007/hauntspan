@@ -33,8 +33,10 @@ class LiveSessionModelTest {
         private fun connector(): LiveConnector = LiveConnector { l -> Sock().also { sockets += it; listeners += l; l.onOpen(it) } }
         private val ctx = ToolContext(fixture(), 33.0, LocalDate.of(2026, 11, 30))
         private val look = FutureAges.looks(ToolRegistry(ctx), 33.0, ctx.result)!![Timeline.AS_IS]!!
+        val timers = ArrayList<() -> Unit>()
         val session: LiveSession = LiveSession(connector(), ToolRegistry(ctx), look, live,
-            fallbackConnector = if (haveFallback) ({ fallbackTokenAsks++; if (fallbackWorks) connector() else null }) else null
+            fallbackConnector = if (haveFallback) ({ fallbackTokenAsks++; if (fallbackWorks) connector() else null }) else null,
+            schedule = { _, f -> timers += f }
         ) { block -> runBlocking { block() } }
 
         fun model(i: Int) = com.google.gson.JsonParser.parseString(sockets[i].sent.first()).asJsonObject.getAsJsonObject("setup").get("model").asString
@@ -60,6 +62,31 @@ class LiveSessionModelTest {
         assertEquals("models/gemini-4-live", LiveConstants.MODEL)
         assertEquals("models/gemini-3.8-live", LiveConstants.FALLBACK_MODEL)
         assertEquals("Gacrux", LiveConstants.VOICE)
+    }
+
+    @Test fun no_setup_from_4_in_20_s_moves_to_3_8_once_and_ignores_the_old_socket() {
+        val h = Harness()
+        h.session.start()
+        assertEquals(20_000L, LiveConstants.SETUP_TIMEOUT_MS)
+        assertEquals(1, h.timers.size)
+        h.timers[0]()                                      // 20 s, no setupComplete
+        assertEquals(1, h.fallbackTokenAsks)
+        assertEquals(LiveConstants.FALLBACK_MODEL, h.model(1))
+        assertEquals(listOf("models/gemini-4-live|", "models/gemini-3.8-live|setup_timeout"), h.events)
+        h.close(0, 1000)                                   // the old socket closing late changes nothing
+        h.session.handle("""{"setupComplete":{}}""")
+        assertEquals(LiveState.LIVE, h.session.state)
+        assertEquals(null, h.ended)
+        assertEquals(1, h.timers.size)                     // no timer on the fallback model
+    }
+
+    @Test fun a_timer_after_setup_does_nothing() {
+        val h = Harness()
+        h.session.start()
+        h.session.handle("""{"setupComplete":{}}""")
+        h.timers[0]()
+        assertEquals(0, h.fallbackTokenAsks)
+        assertEquals(LiveState.LIVE, h.session.state)
     }
 
     @Test fun a_working_first_connect_uses_4_and_never_asks_for_a_fallback_token() {

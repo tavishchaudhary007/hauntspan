@@ -19,6 +19,8 @@ object LiveConstants {
     const val MODEL = "models/gemini-4-live"
     /** The one retry when [MODEL] fails before setup completes (its token comes from the Worker with `fallback`). */
     const val FALLBACK_MODEL = "models/gemini-3.8-live"
+    /** Fix 3 Dec: no setup from the primary model after this long: the one retry on [FALLBACK_MODEL] starts now. */
+    const val SETUP_TIMEOUT_MS = 20_000L
     /** Prebuilt voice described by Google as "mature"; chosen to sound older and warmer. */
     const val VOICE = "Gacrux"
     const val CALL_MS = 3 * 60_000L
@@ -163,6 +165,8 @@ class LiveSession(
      * already said (and not asked for a reply) instead of being asked to say an opening line.
      */
     private val openingSaid: String? = null,
+    /** Runs [f] once after [ms] (the setup timeout); a test passes its own clock. */
+    private val schedule: (Long, () -> Unit) -> Unit = { ms, f -> Thread { Thread.sleep(ms); f() }.apply { isDaemon = true; name = "live-setup-timeout" }.start() },
     /** Runs a suspend tool call off the socket thread and calls back with the result. */
     private val runTool: (suspend () -> Unit) -> Unit
 ) {
@@ -214,14 +218,30 @@ class LiveSession(
 
     private fun open() {
         openedAtMs = System.currentTimeMillis()
+        val gen = ++generation
         val listener = object : LiveSocketListener {
-            override fun onOpen(socket: LiveSocket) { this@LiveSession.socket = socket; socket.send(setup(resumeHandle).toString()) }
-            override fun onMessage(text: String) = handle(text)
-            override fun onCloseCode(code: Int) { lastCloseCode = code }
-            override fun onClosed(failed: Boolean) = dropped()
+            override fun onOpen(socket: LiveSocket) { if (gen != generation) return; this@LiveSession.socket = socket; socket.send(setup(resumeHandle).toString()) }
+            override fun onMessage(text: String) { if (gen == generation) handle(text) }
+            override fun onCloseCode(code: Int) { if (gen == generation) lastCloseCode = code }
+            override fun onClosed(failed: Boolean) { if (gen == generation) dropped() }
         }
         socket = connector.connect(listener)
+        // Fix 3 Dec: the primary model sometimes took 70 s to fail. No setup after SETUP_TIMEOUT_MS: give up on it and take the
+        // one retry on the older model now (the old socket's late callbacks are ignored by [generation]).
+        if (model == LiveConstants.MODEL && fallbackConnector != null) schedule(LiveConstants.SETUP_TIMEOUT_MS) {
+            if (gen == generation && state == LiveState.CONNECTING && model == LiveConstants.MODEL) {
+                lastCloseCode = 0
+                timedOut = true
+                generation++
+                runCatching { socket?.close() }
+                dropped()
+            }
+        }
     }
+
+    /** Which open() the socket callbacks belong to: a replaced socket's late callbacks are ignored. */
+    @Volatile private var generation = 0
+    @Volatile private var timedOut = false
 
     /** Called by the socket thread for every server message. */
     fun handle(text: String) {
@@ -348,7 +368,7 @@ class LiveSession(
         // GL-2: the primary model failed before its setup completed: one retry on the older model, then today's behaviour.
         if (state == LiveState.CONNECTING && model == LiveConstants.MODEL && fallbackConnector != null &&
             modelFallback.shouldRetry(setupDone = false, haveFallback = true)) {
-            val why = ModelFallback.reason(lastCloseCode)
+            val why = if (timedOut) "setup_timeout" else ModelFallback.reason(lastCloseCode)
             runTool {
                 val c = runCatching { fallbackConnector?.invoke() }.getOrNull()
                 if (c == null || state == LiveState.ENDED) {

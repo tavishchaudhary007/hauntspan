@@ -65,7 +65,7 @@ class LabClient(base: OkHttpClient, private val workerUrl: String = BuildConfig.
     }
 
     fun healthy(): Boolean = configured && runCatching {
-        http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
+        http.newBuilder().callTimeout(12, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
             if (!r.isSuccessful) return@use false
             val o = JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject
             readFallback(o)

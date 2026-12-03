@@ -151,20 +151,32 @@ class LabController(
     val videoFile get() = File(work, "driving.mp4")
     val photoFile get() = File(work, "photo.jpg")
 
-    /** Lab configured, a finished session saved, and the lab answering. Off the main thread. */
-    suspend fun ready(): Boolean = withContext(Dispatchers.IO) {
-        val s = LabStore.session(context) ?: return@withContext false
-        if (!lab.configured || !lab.healthy()) return@withContext false
-        if (lab.status(s)?.done == true) return@withContext true
+    /** Why a lab call can or cannot start now (fix 3 Dec: an awake but busy lab no longer means the candlelight call). */
+    enum class Readiness { READY, WAIT, GONE, NO_SESSION, ASLEEP }
+
+    /** Lab configured, a finished session saved, and the lab answering. Off the main thread. Logs the reason when not ready. */
+    suspend fun readiness(): Readiness = withContext(Dispatchers.IO) {
+        val s = LabStore.session(context) ?: return@withContext Readiness.NO_SESSION.also { LabLog.i("call", "no lab session on this phone") }
+        if (!lab.configured) return@withContext Readiness.ASLEEP.also { LabLog.i("call", "lab not configured") }
+        // A busy lab (a background render on the GPU) can answer /health slowly: three tries before calling it asleep.
+        val awake = (1..3).any { attempt -> lab.healthy().also { if (!it) LabLog.i("call", "health check $attempt of 3 failed") } }
+        if (!awake) return@withContext Readiness.ASLEEP.also { LabLog.i("call", "lab asleep: no answer to 3 health checks") }
+        if (lab.status(s)?.done == true) return@withContext Readiness.READY
         // The lab is awake but no longer has this session (a new Colab run, or the 2 h wipe): forget it, so the
         // reveal offers "Make it real (lab)" again and the voice clone and ageing run once more.
         if (lab.gone(s)) {
             LabStore.setSession(context, null)
             cache.clear()
             set { it.copy(setupDone = false) }
+            LabLog.i("call", "lab awake but the session is gone")
+            return@withContext Readiness.GONE
         }
-        false
+        LabLog.i("call", "lab awake, session not answering yet: waiting")
+        Readiness.WAIT
     }
+
+    /** Lab configured, a finished session saved, and the lab answering. Off the main thread. */
+    suspend fun ready(): Boolean = readiness() == Readiness.READY
 
     suspend fun hasSession(): Boolean = LabStore.session(context) != null
 
@@ -389,7 +401,18 @@ class LabController(
         if (rid != null && sid != null) scope.launch(Dispatchers.IO) { lab.cancelSpeak(sid, rid) }
     }
     /** A new turn (a question, a barge-in, a switch, a chip): the answer in flight is no longer wanted. */
-    private fun bumpTurn(why: String): Int { val t = ++turn; cancelInFlight(why); return t }
+    private fun bumpTurn(why: String): Int { val t = ++turn; if (why != "new turn") pendingReply = null; cancelInFlight(why); return t }
+
+    /** Fix 3 Dec: the newest Gemini turn that arrived while an answer was still being made (played after it). Main thread only. */
+    private var pendingReply: Pair<String, Int>? = null
+
+    /** The answer in flight is finished (played, failed or dropped): the waiting Gemini turn, if any, starts now. */
+    private fun startPending() {
+        val p = pendingReply ?: return
+        if (inflight.active()) return
+        pendingReply = null
+        answer(p.first, p.second)
+    }
 
     private fun clearWeakNotice() {
         if (_ui.value.notice == LabRecovery.WEAK_LINE || _ui.value.notice == LabRecovery.RESETTING) set { it.copy(notice = null) }
@@ -602,8 +625,16 @@ class LabController(
             LabLog.i("gemini", "turn $gturn: ${text.length} chars, after user speech ${if (afterSpeech) "yes" else "no"}" +
                 (if (last != 0L) " (last mic speech ${(now - last) / 1000.0} s ago)" else " (no mic speech yet)") +
                 ", clip playing ${if (echo.playing) "yes" else "no"}, answer pending ${if (inflight.active()) "yes" else "no"}")
-            if (text.isNotEmpty()) scope.launch { answer(text, gturn) }
-            else scope.launch { emptyScript() }
+            if (text.isEmpty()) { scope.launch { emptyScript() }; return }
+            // Fix 3 Dec: a T4 needs 33-42 s for one sentence, and Gemini's next turn often came sooner, so each turn cancelled the
+            // last and nothing ever played. Now a turn that arrives while an answer is still being made waits (only the newest),
+            // and starts when that answer is done. A barge-in, a chip or a switch still cancels at once.
+            scope.launch {
+                if (inflight.active()) {
+                    pendingReply = text to gturn
+                    LabLog.i("turn", "gemini turn $gturn waits: the answer before it is still being made")
+                } else answer(text, gturn)
+            }
         }
         override fun onEnded(reason: EndReason) {
             set { it.copy(callState = LiveState.ENDED, notice = if (reason == EndReason.DROPPED) LivePrompts.NO_NETWORK else it.notice) }
@@ -700,7 +731,7 @@ class LabController(
             }
         }
         // The request is no longer in flight once the turn ends, however it ends.
-        speakJob.invokeOnCompletion { inflight.finish(myTurn) }
+        speakJob.invokeOnCompletion { inflight.finish(myTurn); scope.launch { startPending() } }
     }
 
     /** LS-5: an empty script from Gemini is an error state: no lab call, the filler stops, the user can ask again. */
@@ -724,6 +755,7 @@ class LabController(
 
     private fun labUnavailable(myTurn: Int, question: String) {
         if (myTurn != turn) return
+        pendingReply = null
         LabLog.i("turn", "lab unavailable: switching to the on-device call")
         scope.launch(Dispatchers.Main) { onLabUnavailable(question) }
     }
@@ -876,6 +908,7 @@ class LabController(
     }
 
     fun endCall() {
+        pendingReply = null
         cancelInFlight("hang up")
         session?.end(EndReason.USER); session = null
         timer?.cancel(); timer = null; stopJob?.cancel()
