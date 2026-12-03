@@ -67,7 +67,7 @@ class LiveSessionModelTest {
     @Test fun no_setup_from_4_in_20_s_moves_to_3_8_once_and_ignores_the_old_socket() {
         val h = Harness()
         h.session.start()
-        assertEquals(20_000L, LiveConstants.SETUP_TIMEOUT_MS)
+        assertEquals(30_000L, LiveConstants.SETUP_TIMEOUT_MS)
         assertEquals(1, h.timers.size)
         h.timers[0]()                                      // 20 s, no setupComplete
         assertEquals(1, h.fallbackTokenAsks)

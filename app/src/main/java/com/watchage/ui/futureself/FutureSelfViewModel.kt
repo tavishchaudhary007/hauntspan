@@ -354,7 +354,7 @@ class FutureSelfViewModel @Inject constructor(
         if (!micOk) { set { it.copy(error = LivePrompts.NO_MIC) }; return }
         set { it.copy(offline = false, callState = LiveState.CONNECTING) }
         viewModelScope.launch {
-            val token = withContext(Dispatchers.IO) { client.liveToken(fallback = true) }      // user update 3 Dec: start on 3.8
+            val token = withContext(Dispatchers.IO) { client.liveToken() }      // the on-device call stays on Gemini 4, with 3.8 as its retry
             val reg = registry
             if (token == null || reg == null) { set { it.copy(error = LivePrompts.TOKEN_FAILED, callState = LiveState.ENDED) }; return@launch }
             if (ctl.state != CallState.CONNECTING && !(force && ctl.state == CallState.LIVE)) return@launch      // hung up while the token was fetched
@@ -364,7 +364,7 @@ class FutureSelfViewModel @Inject constructor(
             player = pl
             renderer?.lipSync = ls
             val s = LiveSession(OkHttpLiveConnector(client.http, token), reg, current(), events,
-                startModel = LiveConstants.FALLBACK_MODEL
+                fallbackConnector = { withContext(Dispatchers.IO) { client.liveToken(fallback = true) }?.let { OkHttpLiveConnector(client.http, it) } }
             ) { block -> viewModelScope.launch(Dispatchers.Default) { block() } }
             s.other = _ui.value.looks.entries.firstOrNull { it.key != _ui.value.timeline }?.value
             session = s

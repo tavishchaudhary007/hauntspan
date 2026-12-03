@@ -19,8 +19,9 @@ object LiveConstants {
     const val MODEL = "models/gemini-4-live"
     /** The one retry when [MODEL] fails before setup completes (its token comes from the Worker with `fallback`). */
     const val FALLBACK_MODEL = "models/gemini-3.8-live"
-    /** Fix 3 Dec: no setup from the primary model after this long: the one retry on [FALLBACK_MODEL] starts now. */
-    const val SETUP_TIMEOUT_MS = 20_000L
+    /** No setup from the primary model after this long: the one retry on [FALLBACK_MODEL] starts now. Gemini 4 set up in 19-27 s
+     *  when it worked (3 Dec), so 30 s keeps those and cuts a 70 s failure to 30 s. Used by the on-device call (the lab call starts on 3.8). */
+    const val SETUP_TIMEOUT_MS = 30_000L
     /** Prebuilt voice described by Google as "mature"; chosen to sound older and warmer. */
     const val VOICE = "Gacrux"
     const val CALL_MS = 3 * 60_000L
