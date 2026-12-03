@@ -503,7 +503,9 @@ class LabController(
             val greeting = withContext(Dispatchers.IO) { cachedGreeting(start, look) }
             LabLog.i("greeting", if (greeting != null) "cached greeting found (${greeting.clips.size} clips)" else "no cached greeting: Gemini opens live")
             LabLog.i("worker", "live token requested")
-            val token = withContext(Dispatchers.IO) { ghost.liveToken() }
+            // User update 3 Dec: Gemini 4 Live often needed 20-70 s or failed to set up; the call starts on 3.8 (the Worker's
+            // fallback token, locked to gemini-3.8-live), with no second model to wait for.
+            val token = withContext(Dispatchers.IO) { ghost.liveToken(fallback = true) }
             LabLog.i("worker", if (token == null) "live token FAILED (see GhostDoctorClient warning)" else "live token received (masked)")
             if (token == null) {
                 // Demo mode keeps the call: the faces idle and the chips play their saved answers.
@@ -511,8 +513,7 @@ class LabController(
                 set { it.copy(callState = LiveState.ENDED, notice = LivePrompts.TOKEN_FAILED) }; return@launch
             }
             val s = LiveSession(OkHttpLiveConnector(ghost.http, token), reg, look, events, textMode = true,
-                fallbackConnector = { withContext(Dispatchers.IO) { ghost.liveToken(fallback = true) }?.let { OkHttpLiveConnector(ghost.http, it) } },
-                openingSaid = greeting?.text,
+                openingSaid = greeting?.text, startModel = com.watchage.futureself.LiveConstants.FALLBACK_MODEL,
             ) { block -> scope.launch(Dispatchers.Default) { block() } }
             s.other = all.entries.firstOrNull { it.key != start && it.key in ready }?.value
             session = s

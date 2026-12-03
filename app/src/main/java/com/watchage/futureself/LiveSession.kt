@@ -167,11 +167,13 @@ class LiveSession(
     private val openingSaid: String? = null,
     /** Runs [f] once after [ms] (the setup timeout); a test passes its own clock. */
     private val schedule: (Long, () -> Unit) -> Unit = { ms, f -> Thread { Thread.sleep(ms); f() }.apply { isDaemon = true; name = "live-setup-timeout" }.start() },
+    /** The model the token was minted for (user update 3 Dec: the calls start on [LiveConstants.FALLBACK_MODEL]). */
+    startModel: String = LiveConstants.MODEL,
     /** Runs a suspend tool call off the socket thread and calls back with the result. */
     private val runTool: (suspend () -> Unit) -> Unit
 ) {
     /** The model this session is on: the primary, or the fallback after the one retry. */
-    @Volatile var model: String = LiveConstants.MODEL
+    @Volatile var model: String = startModel
         private set
     private val modelFallback = ModelFallback()
     private var lastCloseCode = 0

@@ -55,6 +55,19 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import com.watchage.ui.components.GlassBar
+import com.watchage.ui.components.rememberGlassBlurEnabled
+import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -407,6 +420,8 @@ fun StitchedMonster(
                     hintCaption = true
                 }
             }
+            val cardHaze = remember { HazeState() }
+            val glass = rememberGlassBlurEnabled()
             Box(Modifier.size(wDp, stageDp).onGloballyPositioned { c ->
                 val p = c.positionInWindow(); val k = c.size.width / anchors.width.toFloat()
                 onStage?.invoke(p.y, p.y + anchors.groundY * k, p.x + (anchors.feetX[0] + anchors.feetX[1]) / 2f * k)
@@ -432,6 +447,7 @@ fun StitchedMonster(
                                 onLongPress = { if (BuildConfig.DEBUG) debug = !debug }      // region overlay
                             )
                         }
+                        .then(if (glass) Modifier.haze(state = cardHaze, style = HazeDefaults.style(backgroundColor = Color.Transparent, blurRadius = GlassBar.Blur)) else Modifier)
                         .drawWithCache {
                             val l = decoded
                             val paint = if (l != null) MonsterPaint(l, l.base.width.toFloat(), l.base.height.toFloat(), density.density, states) else null
@@ -459,7 +475,7 @@ fun StitchedMonster(
                             y = y.coerceIn(0, max(0, c.maxHeight - p.height))
                             layout(c.maxWidth, c.maxHeight) { p.place(x, y) }
                         }
-                    ) { PartCard(r, onOpenMetric) { selected = null } }
+                    ) { PartCard(r, onOpenMetric, cardHaze.takeIf { glass }) { selected = null } }
                 }
                 // One TalkBack element per part over its region, at least 48 dp. Semantics only, so
                 // taps still reach the hit test; the animations are decorative and not announced.
@@ -489,31 +505,34 @@ fun StitchedMonster(
     }
 }
 
-/** The small card for a tapped part (SM-6.1). */
+/** The small card for a tapped part (SM-6.1). User update 3 Dec: frosted glass over the monster, a cross top right, tighter button. */
 @Composable
-private fun PartCard(r: PartReading, onOpenMetric: (String) -> Unit, onClose: () -> Unit) {
+private fun PartCard(r: PartReading, onOpenMetric: (String) -> Unit, haze: HazeState?, onClose: () -> Unit) {
     val stateColor = when (r.state) {
         PartState.ALIVE -> Premium.Good
         PartState.PATCHED -> Premium.Okay
         PartState.FAILING -> Premium.Bad
         PartState.NO_DATA -> Premium.TextSecondary
     }
-    val cardState = when (r.state) {
-        PartState.ALIVE -> com.watchage.ui.theme.MetricState.GOOD
-        PartState.PATCHED -> com.watchage.ui.theme.MetricState.OKAY
-        PartState.FAILING -> com.watchage.ui.theme.MetricState.BAD
-        PartState.NO_DATA -> null
-    }
-    HauntedCard(Modifier.fillMaxWidth(), state = cardState) {
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth()
+            .then(
+                if (haze != null) Modifier.hazeChild(state = haze, shape = shape, style = HazeStyle(tint = GlassCardTint, blurRadius = GlassBar.Blur, noiseFactor = 0f))
+                else Modifier.clip(shape).background(GlassBar.Scrim)
+            )
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f))), shape)
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+    ) {
       Box(Modifier.fillMaxWidth()) {
-        // A cross in the top left corner closes the card (user update 3 Dec: replaces the "Close" button).
-        IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).offset((-12).dp, (-12).dp).size(40.dp)
-            .semantics { contentDescription = "Close" }) {
-            Text("\u2715", color = Premium.TextSecondary, fontSize = 18.sp)
-        }
-        Column(Modifier.fillMaxWidth().padding(start = 28.dp)) {
+        Column(Modifier.fillMaxWidth().padding(end = 28.dp)) {
           Text(r.part.label.uppercase(), style = PremiumType.Section)
           Text(r.habitName, style = PremiumType.Body.copy(color = Premium.TextPrimary))
+        }
+        // A cross in the top right corner closes the card (replaces the "Close" button).
+        IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).offset(12.dp, (-8).dp).size(40.dp)
+            .semantics { contentDescription = "Close" }) {
+            Text("\u2715", color = Premium.TextSecondary, fontSize = 18.sp)
         }
       }
         Spacer(Modifier.height(8.dp))
@@ -526,10 +545,14 @@ private fun PartCard(r: PartReading, onOpenMetric: (String) -> Unit, onClose: ()
         }
         CardRow("State", r.state.label.replaceFirstChar { it.uppercase() }, stateColor, labNotes = true)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            TextButton(onClick = { onOpenMetric(r.part.metricKey) }) { Text("Open in Breakdown", color = Premium.Lamp) }
+            TextButton(onClick = { onOpenMetric(r.part.metricKey) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.heightIn(min = 40.dp)) { Text("Open in Breakdown", color = Premium.Lamp) }
         }
     }
 }
+
+/** A light frost over the blurred monster: the dark of the stage still shows through, the text stays readable. */
+private val GlassCardTint = Color(0xFF15101C).copy(alpha = 0.55f)
 
 @Composable
 private fun CardRow(label: String, value: String, valueColor: Color = Premium.TextPrimary, labNotes: Boolean = false) {
