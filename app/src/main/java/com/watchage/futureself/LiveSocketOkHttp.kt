@@ -14,10 +14,17 @@ import java.util.concurrent.TimeUnit
  * ephemeral token as `access_token`. Messages can arrive as text or binary frames; both are JSON.
  */
 class OkHttpLiveConnector(base: OkHttpClient, private val token: String) : LiveConnector {
+    private val log: (String) -> Unit = { runCatching { android.util.Log.i(LOG_TAG, it) } }
+    // P1 fix 4 Dec (see LiveNet.kt): same resolver, IPv4 tried first and IPv6 kept as the fallback; each attempt logged. The connect
+    // timeout stays the base client's 10 s: with the order fixed a broken family costs one attempt, and a slow valid link is kept.
     private val client = base.newBuilder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
+        .dns(LiveDns(log))
+        .eventListener(LiveNetEvents(log))
         .build()
+
+    companion object { const val LOG_TAG = "LiveNet" }
 
     override fun connect(listener: LiveSocketListener): LiveSocket {
         val url = LiveConstants.WS_URL + "?access_token=" + URLEncoder.encode(token, "UTF-8")

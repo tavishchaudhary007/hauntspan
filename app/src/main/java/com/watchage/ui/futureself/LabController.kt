@@ -20,6 +20,7 @@ import com.watchage.futureself.audio.MicStream
 import com.watchage.futureself.audio.OfflineVoice
 import com.watchage.futureself.gl.AgingRenderer
 import com.watchage.futureself.lab.Clip
+import com.watchage.futureself.lab.MicLevel
 import com.watchage.futureself.lab.ClipKey
 import com.watchage.futureself.lab.FallbackPolicy
 import com.watchage.futureself.lab.LabClient
@@ -492,6 +493,13 @@ class LabController(
         val p = pendingReply ?: return
         if (inflight.active()) return
         pendingReply = null
+        // P2 fix 4 Dec: an unprompted continuation that is still unprompted (no words, speech, chip or switch since) is not rendered.
+        if (pendingUnprompted && !inputSinceTurn) {
+            pendingUnprompted = false
+            LabLog.i("turn", "gemini turn ${p.second} not rendered: unprompted, and still no input from the user (no GPU used)")
+            return
+        }
+        pendingUnprompted = false
         answer(p.first, p.second)
     }
 
@@ -600,6 +608,7 @@ class LabController(
             ) { block -> scope.launch(Dispatchers.Default) { block() } }
             LabLog.i("gemini", "connecting")
             micFirstChunk = true
+            inputSinceTurn = true            // the opening greeting is asked for by the app (CONNECTED), so it is prompted
             s.other = all.entries.firstOrNull { it.key != start && it.key in ready }?.value
             session = s
             s.start()
@@ -681,11 +690,8 @@ class LabController(
         val now = SystemClock.elapsedRealtime()
         val rms = kotlin.math.sqrt(sum / n.coerceAtLeast(1)).toFloat()
         if (micFirstChunk) { micFirstChunk = false; LabLog.i("mic", "first chunk captured (${n} samples)") }
-        // P2-a: the loudest chunk of the last 2 s, read when a Gemini turn completes.
-        synchronized(recentRms) {
-            recentRms.addLast(now to rms)
-            while (recentRms.isNotEmpty() && now - recentRms.first().first > 2000) recentRms.removeFirst()
-        }
+        // P2-a: the loudest chunk since the previous Gemini turn, read when a Gemini turn completes.
+        if (rms > peakSinceTurn) peakSinceTurn = rms
         // Every 5 s: the loudest chunk (so the speech threshold can be checked on a real phone).
         if (rms > micPeak) micPeak = rms
         if (now - micPeakAt >= 5000) { if (micPeakAt != 0L) LabLog.i("mic", "peak ${"%.3f".format(micPeak)} in 5 s (speech counts above ${EchoGuard.QUIET}, over playback above ${EchoGuard.LOUD})"); micPeak = 0f; micPeakAt = now }
@@ -701,6 +707,7 @@ class LabController(
     /** User voice edges: barge-in while answering; after a short quiet, the filler starts at once. */
     private fun onSpeaking(speaking: Boolean) {
         userSpeaking = speaking
+        if (speaking) inputSinceTurn = true
         lastSpeechEdgeMs = SystemClock.elapsedRealtime()
         val plan = planner ?: return
         renderer()?.listening = speaking
@@ -716,9 +723,14 @@ class LabController(
     }
 
     @Volatile private var micFirstChunk = false
+    /** P2: any input since the previous Gemini turn (words Gemini heard, a speech edge, a chip, a switch, the call's opening). */
+    @Volatile private var inputSinceTurn = false
+    /** Main thread: the waiting reply is an unprompted continuation. */
+    private var pendingUnprompted = false
+    /** P2-a diagnostic: the loudest mic chunk since the previous Gemini turn (RMS 0..1). */
+    @Volatile private var peakSinceTurn = 0f
     /** P2-a: Gemini's transcription of the user since the last Gemini turn (characters only). */
     @Volatile private var heardChars = 0
-    private val recentRms = ArrayDeque<Pair<Long, Float>>()
     @Volatile private var firstTextAt = 0L
     @Volatile private var firstSentenceAt = 0L
     private val SENTENCE_END = Regex("[.!?\u2026][\"')\\]]*\\s")
@@ -729,6 +741,7 @@ class LabController(
         override fun onState(state: LiveState) = set { it.copy(callState = state) }
         override fun onCaption(fromUser: Boolean, text: String) {
             if (fromUser) heardChars += text.trim().length          // P2-a: what Gemini heard of the user (a length, never the words)
+            if (fromUser && text.isNotBlank()) inputSinceTurn = true
             caption(fromUser, text)
         }
         override fun onTiming(step: String, detail: String) = LabLog.i("gemini", "$step: $detail")
@@ -753,10 +766,16 @@ class LabController(
             LabLog.i("gemini", "turn $gturn: ${text.length} chars, after user speech ${if (afterSpeech) "yes" else "no"}" +
                 (if (last != 0L) " (last mic speech ${(now - last) / 1000.0} s ago)" else " (no mic speech yet)") +
                 ", clip playing ${if (echo.playing) "yes" else "no"}, answer pending ${if (inflight.active()) "yes" else "no"}" +
-                // P2-a: did Gemini hear user words before this turn, and how loud was the mic just before it.
-                ", gemini heard $heardChars chars of the user, mic peak in the last 2 s " +
-                "${"%.3f".format(synchronized(recentRms) { recentRms.maxOfOrNull { it.second } ?: 0f })}")
-            heardChars = 0
+                // P2-a: did Gemini hear user words before this turn, and how loud was the mic since the previous turn. Fix 4 Dec: the
+                // 2 s window ended before the user's words (Gemini answers seconds later), so it read 0.000 while Gemini heard 20
+                // characters; the peak since the previous turn, in dBFS too, is the real reading. Diagnostic only, it decides nothing.
+                ", gemini heard $heardChars chars of the user, mic peak since the last turn ${"%.4f".format(peakSinceTurn)} " +
+                "(${MicLevel.dbfs(peakSinceTurn)} dBFS), input since the last turn ${if (inputSinceTurn) "yes" else "no"}")
+            heardChars = 0; peakSinceTurn = 0f
+            // Fix 4 Dec (P2): a turn with no input of any kind since the previous Gemini turn (no words heard by Gemini, no speech edge,
+            // no chip, no switch, and not the opening greeting) is an unprompted continuation. It never cuts in on an answer.
+            val prompted = inputSinceTurn
+            if (text.isNotEmpty()) inputSinceTurn = false
             // Task 19 (lab-call-speed, log only): Gemini's gap after the user stops talking, to its first text and to the whole
             // reply (the lab gets the reply only when the turn is complete). Counted only when the turn follows a speech end.
             val first = firstTextAt; firstTextAt = 0L
@@ -771,7 +790,14 @@ class LabController(
             // and starts when that answer is done. A barge-in, a chip or a switch still cancels at once.
             scope.launch {
                 if (inflight.active()) {
-                    pendingReply = text to gturn
+                    // P2 fix 4 Dec: an unprompted turn waits behind the answer (it never cancels it) and, if there is still no input when
+                    // that answer is done, it is not sent to the lab (no GPU). A prompted pending reply is never replaced by an unprompted one.
+                    if (!prompted) {
+                        if (pendingReply == null) { pendingReply = text to gturn; pendingUnprompted = true }
+                        LabLog.i("turn", "gemini turn $gturn is unprompted: it waits and does not cut in")
+                        return@launch
+                    }
+                    pendingReply = text to gturn; pendingUnprompted = false
                     // User decision 3 Dec: once the older answer has a clip on screen, the newer reply cuts in: the sentence still being
                     // made stops and the lab starts on the new one (the clip on screen finishes). Before its first clip, it waits.
                     if (planner?.current is Clip.Answer) {
@@ -1016,6 +1042,7 @@ class LabController(
             }
         }
         // Not cached yet: ask the brain like a spoken question.
+        inputSinceTurn = true            // a suggested question is the user's input
         session?.sendText(text)
         plan.userStopped()?.let { player?.show(it) }
     }
@@ -1047,6 +1074,7 @@ class LabController(
             players.forEach { (t, p) -> p.player.volume = v[t] ?: 0f }
         }
         renderer()?.setLook(look.intensity.toFloat(), instant = false)
+        inputSinceTurn = true            // a switch asks the other self to speak
         session?.switchTimeline(look)
     }
 

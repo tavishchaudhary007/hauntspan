@@ -182,3 +182,8 @@ class EchoGuard(private val quiet: Float = QUIET) {
         const val TAIL_MS = 400L
     }
 }
+
+/** P2-a diagnostic (4 Dec): a mic RMS (0..1) as dBFS, so very quiet call-mic levels read as numbers instead of 0.000. */
+object MicLevel {
+    fun dbfs(rms: Float): Int = if (rms <= 0f) -120 else (20.0 * kotlin.math.log10(rms.toDouble())).toInt().coerceAtLeast(-120)
+}

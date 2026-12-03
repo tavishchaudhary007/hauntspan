@@ -3,8 +3,11 @@
 - [x] 1. P3 fix (4 Dec): a cancelled request (cut-in, barge-in, hang-up, switch) is not a failure; `LabCancelNotFailureTest` 6 pass.
 - [~] 2. P1-a and P2-a timing and turn logs, P1-b diagnostic flag: built and installed 4 Dec. Waiting: one normal call and one
       diagnostic call where the user speaks.
-- [ ] 3. P1-b debug split call (no tools, short prompt), then P1-c early Gemini open if the split shows it helps.
-- [ ] 4. P2-b: turns with no input transcription do not go to the lab.
+- [x] 3. P1-b split (4 Dec): the wait is the connect (IPv6 route broken, 10 s per attempt), not the setup. Fix: IPv4-first
+      interleaved order with IPv6 kept, both calls (user approved), connect timeout kept at 10 s. Early Gemini open dropped for now:
+      with the connect fixed the setup is about 2.4 s. After-fix measurement waiting for calls (Wi-Fi and mobile data).
+- [~] 4. P2: mic diagnostics corrected (peak since the last turn, dBFS); unprompted turns never cut in and are not rendered if still
+      unprompted (no turn is blocked by the meter or by the transcription alone). Waiting for calls.
 - [ ] 5. P4: lip-sync bases and think clips cached on the phone; upload timing per item.
 - [ ] 6. P5: greeting skip reasons logged; missing greeting rendered in the restore build.
 - [ ] 7. P7: second future after the first is callable (lab and phone).
