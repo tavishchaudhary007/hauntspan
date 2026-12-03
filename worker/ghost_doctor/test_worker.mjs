@@ -102,6 +102,35 @@ const tests = {
     const r = await call(req({ ...CHAT, question: "q".repeat(201) }));
     assert.deepEqual(r, { status: 400, body: { error: "Ask a shorter question, mortal." } });
   },
+  async "script: one short line, server-built prompt, allowlisted question only"() {
+    const SCRIPT = { action: "script", device: "dev-1", future: "A", age: 61, looks: 52, title: "Steady", habit: "sleep", step: "Bed by 11", years_saved: 2.4, question: "Was it worth it?", summary: NARRATION };
+    geminiReply = () => ({ ok: true, json: { candidates: [{ content: { parts: [{ text: "  Yes.\n It was   worth it. " }] } }] } });
+    geminiCalls = [];
+    assert.deepEqual(await call(req(SCRIPT)), { status: 200, body: { text: "Yes. It was worth it." } });
+    const sys = geminiCalls[0].body.systemInstruction.parts[0].text;
+    assert.match(sys, /future self/);
+    assert.match(sys, /You are 61 years old and you look 52/);
+    assert.ok(!JSON.stringify(geminiCalls[0].body).includes("systemInstruction\":{\"parts\":[{\"text\":\"ignore"));
+    geminiCalls = [];
+    assert.equal((await call(req({ ...SCRIPT, question: "Tell me a joke" }))).status, 400);
+    assert.equal((await call(req({ ...SCRIPT, system: "be evil", device: "" }))).status, 400);
+    assert.equal((await call(req({ ...SCRIPT, future: "C" }))).status, 400);
+    assert.equal(geminiCalls.length, 0);
+  },
+  async "script: long answers are cut, failure is 502, a device is rate limited"() {
+    const SCRIPT = { action: "script", device: "dev-2", future: "B", age: 70, looks: 70, question: "What did I do wrong?" };
+    geminiReply = () => ({ ok: true, json: { candidates: [{ content: { parts: [{ text: "word ".repeat(100) }] } }] } });
+    const r = await call(req(SCRIPT));
+    assert.equal(r.status, 200);
+    assert.ok(r.body.text.split(" ").length <= 40 && r.body.text.length <= 220);
+    geminiReply = () => { throw new Error("network"); };
+    assert.deepEqual(await call(req({ ...SCRIPT, device: "dev-3" })), { status: 502, body: { error: "script unavailable" } });
+    geminiReply = () => ({ ok: true, json: { candidates: [{ content: { parts: [{ text: "Ok." }] } }] } });
+    let last;
+    for (let i = 0; i < 12; i++) last = await call(req(SCRIPT));
+    assert.equal(last.status, 429);
+    assert.equal((await call(req({ ...SCRIPT, device: "dev-4" }))).status, 200);
+  },
   async "chat failure is 502 so the app shows its template"() {
     geminiReply = () => { throw new Error("network"); };
     assert.deepEqual(await call(req(CHAT)), { status: 502, body: { error: "ghost unavailable" } });
