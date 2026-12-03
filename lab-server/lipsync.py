@@ -156,10 +156,10 @@ class LipSyncer:
     def _jaw_post(self, parsing):
         return fast.jaw_postprocess(parsing, self.fp.kernel, self.fp.cheek_kernel, self.fp.cheek_mask)
 
-    def _prepare(self, frames, fast_path: bool | None = None):
+    def _prepare(self, frames, fast_path: bool | None = None, coords=None):
         """(coords, latents, masks, mask boxes) of [frames]. The batched path when the fast_prep flag is on; any error falls back to
         MuseTalk's own per-frame code, so a line never fails because of the optimisation."""
-        coords = self._coords(frames, self._boxes(frames))
+        coords = coords if coords is not None else self._coords(frames, self._boxes(frames))
         crops = self._crops(frames, coords)
         if flags.get("fast_prep") if fast_path is None else fast_path:
             try:
@@ -183,8 +183,14 @@ class LipSyncer:
             boxes.append(crop_box)
         return coords, latents, masks, boxes
 
+    @staticmethod
+    def _akey(base: Path) -> str:
+        """An avatar belongs to one file's exact content: a different or re-made loop at the same path is a different avatar."""
+        st = Path(base).stat()
+        return f"{base}|{st.st_mtime_ns}|{st.st_size}"
+
     def _avatar(self, base: Path) -> Avatar:
-        key = str(base)
+        key = self._akey(base)
         if key in self.avatars:
             return self.avatars[key]
         frames = self._read(base)
@@ -192,6 +198,36 @@ class LipSyncer:
         av = Avatar(frames, coords, latents, masks, boxes)
         self.avatars[key] = av
         return av
+
+    def prepare_avatar(self, base: Path, should_yield=None, chunk: int = 25) -> str:
+        """Spec lab-call-speed task 14: the same avatar _avatar makes on a first line, made ahead. Every frame is detected, parsed and
+        encoded on its own (face boxes for all frames first, then the parse and VAE work in [chunk]-frame pieces, each independent
+        of the others, so the result equals the one-go result). [should_yield] is asked between pieces; true stops with 'yielded'
+        and keeps nothing, so a call line gets the GPU within one piece. 'cached' when it is already made."""
+        key = self._akey(base)
+        if key in self.avatars:
+            return "cached"
+        frames = self._read(base)
+        coords = self._coords(frames, self._boxes(frames))
+        latents, masks, boxes = [], [], []
+        for i in range(0, len(frames), chunk):
+            if should_yield is not None and should_yield():
+                return "yielded"
+            if key in self.avatars:                  # a call line made it meanwhile: no second copy
+                return "cached"
+            _, l, m, b = self._prepare(frames[i:i + chunk], coords=coords[i:i + chunk])
+            latents += l
+            masks += m
+            boxes += b
+        self.avatars[key] = Avatar(frames, coords, latents, masks, boxes)
+        return "ready"
+
+    def forget_avatars(self, root: str) -> int:
+        """Drops every avatar whose loop lives under [root] (a session folder that was closed, expired or deleted)."""
+        gone = [k for k in self.avatars if k.startswith(str(root))]
+        for k in gone:
+            del self.avatars[k]
+        return len(gone)
 
     def check_fast_prep(self, video: Path, n: int = 25) -> dict:
         """Spec lab-call-speed SP-4 self-check (cell 7d): the first [n] frames of [video] prepared the per-frame way and the fast way,

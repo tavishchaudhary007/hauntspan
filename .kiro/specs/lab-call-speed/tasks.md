@@ -29,7 +29,7 @@ spec, lab_modal; this code stays GPU-agnostic).
 One task at a time. Each: measure before and after (3 runs, median, cold and warm apart), log in docs/BUILD_LOG.md, targeted tests, secret scan, commit on future-self-v2-requiem-memory.
 
 - [x] 13. Prerender fault: `background_render` counts only real give-ways, waits against a 600 s deadline, logs the real reason. Test with a lock held 60 s.
-- [ ] 14. Avatar prep at setup (SP-10): first future in setup, second after setup in the background, yield to calls, one retry, key and invalidation, cleared on close, expiry, deletion. Flag `avatar_prep`. Report the added setup seconds.
+- [x] 14. (built, measurement needs Colab/Modal) Avatar prep at setup (SP-10): first future in setup, second after setup in the background, yield to calls, one retry, key and invalidation, cleared on close, expiry, deletion. Flag `avatar_prep`. Report the added setup seconds.
 - [ ] 15. VAE decode benchmark (SP-11): split decode and copy, try each option, adopt only measured wins, warm-up before calls.
 - [ ] 16. Matte cache and GPU pack (SP-12): side-by-side of cached and uncached mattes first; log which encoder runs.
 - [ ] 17. Frame queue instead of the intermediate video (SP-13). Flag `frame_queue`, old path kept.

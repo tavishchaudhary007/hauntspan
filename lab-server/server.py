@@ -223,6 +223,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
     app = FastAPI(title="Hauntspan lab", docs_url=None, redoc_url=None, openapi_url=None)
     # One GPU: model work runs on a single worker so jobs never fight for memory.
     gpu = timing.CtxPool(max_workers=1, thread_name_prefix="gpu")
+    # Task 14: a wiped session (close, 15 min idle, expiry, deletion) drops its avatars from memory too.
+    store.on_wipe.append(lambda root: getattr(models, "forget_avatars", lambda r: 0)(str(root) + os.sep))
     # CPU work (the parselmouth ageing) runs here, so the GPU queue is never held by it (spec lab-call-phone-cache PC-5).
     cpu = timing.CtxPool(max_workers=2, thread_name_prefix="cpu")
     setup_pool = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="setup")
@@ -302,6 +304,74 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                 lip_base(s, tl)
             except Exception as e:     # noqa: BLE001 - made on the first line instead, or the word-timed path
                 print(f"[lipbase] {s.id[:6]} {tl}: skipped ({type(e).__name__})", flush=True)
+        # Task 14: the first future's avatar before 'ready' (the setup waits for it), the other one in the background after.
+        first, *rest = TIMELINES
+        try:
+            prepare_avatar(s, first)
+        except Exception as e:     # noqa: BLE001 - made on the first line instead
+            print(f"[avatar] {s.id[:6]} {first}: skipped ({type(e).__name__})", flush=True)
+        for tl in rest:
+            threading.Thread(target=background_avatar, args=(s, tl), daemon=True, name="avatar-bg").start()
+
+    def prepare_avatar(s: Session, tl: str, background: bool = False) -> str:
+        """Task 14: the lip-sync avatar (detect, parse and VAE of every idle-loop frame) of [tl], made ahead. One at a time per
+        session, so two requests never do the same GPU work. A background one stops within one piece when a call line arrives."""
+        fn = getattr(models, "prepare_avatar", None)
+        if fn is None or not flags.get("avatar_prep"):
+            return "off"
+        if tl in s.avatars_ready:
+            return "cached"
+        if not s.avatar_lock.acquire(blocking=False):
+            return "busy"
+        try:
+            if tl in s.avatars_ready:
+                return "cached"
+            base = lip_base(s, tl)
+            if base is None:
+                return "no-base"
+            def stop() -> bool:
+                if not s.root.exists():
+                    return True
+                if background:
+                    with calls_lock:
+                        return calls["running"] > 0
+                return False
+            t0 = time.time()
+            res = gpu.submit(fn, base, stop).result()
+            if res in ("ready", "cached"):
+                s.avatars_ready.add(tl)
+            print(f"[avatar] {s.id[:6]} {tl}: {res} in {time.time() - t0:.1f} s{' (background)' if background else ''}", flush=True)
+            return res
+        finally:
+            s.avatar_lock.release()
+
+    def background_avatar(s: Session, tl: str) -> None:
+        """Task 14: the second future's avatar after setup. Starts only when no call is busy, gives way within one piece, retries one
+        failure once, and never runs past BG_DEADLINE_S or BG_TRIES give-ways."""
+        deadline = time.monotonic() + BG_DEADLINE_S
+        fails = yields = 0
+        while time.monotonic() < deadline and s.root.exists():
+            if call_busy(s):
+                time.sleep(0.5)
+                continue
+            try:
+                res = prepare_avatar(s, tl, background=True)
+            except Exception as e:     # noqa: BLE001 - the first line makes it instead
+                fails += 1
+                print(f"[avatar] {s.id[:6]} {tl}: failed ({type(e).__name__}){', giving up' if fails > 1 else ', one retry'}", flush=True)
+                if fails > 1:
+                    return
+                continue
+            if res == "yielded":
+                yields += 1
+                if yields >= BG_TRIES:
+                    print(f"[avatar] {s.id[:6]} {tl}: stopped after {yields} give-ways to call lines", flush=True)
+                    return
+                continue
+            if res != "busy":
+                return
+            time.sleep(0.5)
+        print(f"[avatar] {s.id[:6]} {tl}: stopped ({'session ended' if not s.root.exists() else 'deadline'})", flush=True)
 
     # ------------------------------------------------------------------ health
 

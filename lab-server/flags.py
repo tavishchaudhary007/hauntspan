@@ -16,6 +16,7 @@ _DEFAULTS: dict[str, tuple[str, bool]] = {
     "mux_copy": ("LAB_MUX_COPY", True),            # MuseTalk's silent frames get their voice by copying the picture, not re-encoding it
     "overlap": ("LAB_OVERLAP", True),              # next sentence's voice made while this one is in lip sync (user decision 3 Dec: on without a benchmark)
     "idle_lipsync": ("LAB_IDLE_LIPSYNC", True),    # lip sync over the generated idle loop, no new word-timed motion per sentence (user decision 3 Dec)
+    "avatar_prep": ("LAB_AVATAR_PREP", True),      # task 14: both futures' lip-sync avatars (detect, parse, VAE) made after setup, not on the first line
     "think_clips": ("LAB_THINK_CLIPS", True),      # a few silent "thinking" clips per future, played after the fillers while an answer renders
 }
 

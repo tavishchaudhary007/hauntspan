@@ -98,6 +98,8 @@ class Session:
     speaks: dict = field(default_factory=dict)
     voice_jobs: dict = field(default_factory=dict)          # spec lab-call-speed SP-6: voices being made ahead, by clip key
     render_lock: threading.Lock = field(default_factory=threading.Lock)
+    avatar_lock: threading.Lock = field(default_factory=threading.Lock)     # task 14: one avatar preparation at a time per session
+    avatars_ready: set = field(default_factory=set)                         # timelines whose lip-sync avatar is made
 
     def profile(self, timeline: str) -> str:
         """"declining" or "healthy": the voice and motion profile of a timeline."""
@@ -119,6 +121,7 @@ class SessionStore:
         self.clock = clock
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
+        self.on_wipe: list = []          # task 14: called with the folder of every wiped session (close, idle, expiry, deletion)
 
     def create(self) -> Session:
         sid = secrets.token_urlsafe(18)
@@ -146,6 +149,11 @@ class SessionStore:
         target = (self.root / sid) if valid_session_id(sid) else None
         existed = s is not None or (target is not None and target.exists())
         if target is not None:
+            for fn in self.on_wipe:
+                try:
+                    fn(target)
+                except Exception:      # noqa: BLE001 - a hook never stops the wipe
+                    pass
             shutil.rmtree(target, ignore_errors=True)
         return existed
 

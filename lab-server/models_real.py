@@ -80,6 +80,13 @@ class RealModels:
     def animate(self, face, driving, seconds, out, profile="healthy"):
         return self.animator.animate(face, driving, seconds, out, profile)
 
+    def prepare_avatar(self, base, should_yield=None):
+        """Task 14: the lip-sync avatar of an idle loop, made ahead of the first line."""
+        return self.lips.prepare_avatar(base, should_yield)
+
+    def forget_avatars(self, root):
+        return self.lips.forget_avatars(root)
+
     def lipsync(self, base, start_s, audio, out):
         return self.lips.lipsync(base, start_s, audio, out)
 
