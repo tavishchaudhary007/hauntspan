@@ -673,3 +673,9 @@ No GPU on this PC, so these are built as flags that are all OFF by default, with
 - Cell 7d baseline, 2 runs, idle lip sync on, avatar already prepared (no detect, parse or VAE encode rows): 19.2 s for an 80-frame line (3.2 s of voice) and 26.0 s for a 111-frame line. Per 100 frames: about 23-24 s.
 - Biggest rows (run 2): `mt.vae_decode` 9.3 s (36 %), tts 5.4 s (t3 3.8, s3gen 1.4), `comp.pack` 3.7 s, `mt.unet` 2.0 s, `comp.segment` 1.7 s, `mt.blend` 1.5 s, `comp.encode` 0.9 s. Peak VRAM 10.42 GB.
 - The four Round 2 checks failed with HTTP 400 because that Colab ran the 19:14 zip, which has no `vae`, `pack`, `matte` or `pipeline` checks. The zip was rebuilt at 23:26.
+
+### 3 Dec 23:40: watch fixes (user requests)
+- The pumpkin page is exactly its old size again: it is drawn full screen behind the list (not as a scaled, padded list item) and follows the "Haunted House" header as you scroll; the time and the vignette show only after it leaves its page.
+- Tapping a room opens the phone again, as before (the room detail screen is not opened).
+- The years (+/-N yr) are right-aligned on each card.
+- Installed on the Galaxy Watch (438 x 438) and checked from screenshots: the pumpkin fills the screen at rest, scrolls up with the header below it, and the cards show the years at the right edge.

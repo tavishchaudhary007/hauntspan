@@ -98,8 +98,8 @@ private fun animationsOff(context: Context): Boolean = runCatching {
 }.getOrDefault(false)
 
 /**
- * The app's two screens (spec wear round-rooms): the house list (the pumpkin page, then the rooms) and a room's detail over it. The
- * list's scroll state lives here, so swiping a detail away returns to the same place.
+ * The house list (spec wear round-rooms): the pumpkin page, then the rooms. User update 3 Dec: tapping a room opens the phone, as
+ * before (the room detail screen is kept in WatchRooms.kt but not opened).
  */
 @Composable
 private fun HauntApp(onOpenPhone: () -> Unit) {
@@ -107,17 +107,7 @@ private fun HauntApp(onOpenPhone: () -> Unit) {
     val snap by SummaryStore.flow(context).collectAsState()
     val summary = snap?.summary
     val listState = rememberScalingLazyListState(initialCenterItemIndex = 0)
-    var open by rememberSaveable { mutableIntStateOf(-1) }
-    val room = summary?.rooms?.getOrNull(open)
-    val now = System.currentTimeMillis()
-    val list: @Composable () -> Unit = { HouseList(summary, now, listState, onOpenRoom = { open = it }) { PumpkinPage(snap, onOpenPhone) } }
-    if (room == null || summary == null) {
-        list()
-    } else {
-        SwipeToDismissBox(onDismissed = { open = -1 }, backgroundKey = "house", contentKey = "room-$open") { isBackground ->
-            if (isBackground) list() else RoomDetail(room, summary, now, onOpenPhone)
-        }
-    }
+    HouseList(summary, System.currentTimeMillis(), listState, onOpenRoom = { onOpenPhone() }, onPumpkinTap = onOpenPhone) { PumpkinPage(snap, onOpenPhone) }
 }
 
 /** The pumpkin full screen on black, bobbing, with only the age flickering (unchanged; spec wear WR-3). Tap opens the phone's Home. */

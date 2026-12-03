@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +85,10 @@ private fun Modifier.capsule(onClick: (() -> Unit)? = null): Modifier {
 /**
  * The house list (spec wear round-rooms RR-1 to RR-3, RR-5): the pumpkin page, the header and the nine rooms in one ScalingLazyColumn,
  * so items narrow and shrink toward the round edge. [pumpkin] is the unchanged pumpkin page.
+ *
+ * User update 3 Dec: the pumpkin keeps exactly its old size. A list item is scaled and padded for the round edge, so the pumpkin is
+ * not one: it is drawn full screen behind the list and moves with a see-through, full-screen first item (which takes the tap). The
+ * time and the vignette appear only once the pumpkin has moved off its page, so the pumpkin page looks as it did.
  */
 @Composable
 fun HouseList(
@@ -89,23 +96,48 @@ fun HouseList(
     nowMs: Long,
     state: ScalingLazyListState,
     onOpenRoom: (Int) -> Unit,
+    onPumpkinTap: () -> Unit = {},
     pumpkin: @Composable () -> Unit
 ) {
     val pad = sidePadding()
-    Scaffold(
-        timeText = { TimeText() },
-        vignette = { Vignette(vignettePosition = VignettePosition.TopAndBottom) },
-        positionIndicator = { PositionIndicator(scalingLazyListState = state) }
-    ) {
-        ScalingLazyColumn(
-            modifier = Modifier.background(Color.Black),
-            state = state,
-            autoCentering = AutoCenteringParams(itemIndex = 0),
-            contentPadding = PaddingValues(start = pad, end = pad, top = 24.dp, bottom = 40.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+    val viewH = with(androidx.compose.ui.platform.LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
+    // Where the pumpkin's top is, in px from the screen top (null when it has scrolled away). Measured on the phone 3 Dec: item
+    // offsets are from the viewport centre to the item's centre. The pumpkin follows the header below it (its scaled place), so the two
+    // never overlap; before the header shows, it follows the see-through first item.
+    val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.toPx() }
+    val pumpkinTop by androidx.compose.runtime.remember(state) {
+        androidx.compose.runtime.derivedStateOf {
+            val items = state.layoutInfo.visibleItemsInfo
+            val vh = state.layoutInfo.viewportSize.height.toFloat()
+            val first = items.firstOrNull { it.index == 0 }
+            val header = items.firstOrNull { it.index == 1 }
+            when {
+                header != null -> (vh / 2f + header.offset - header.size / 2f - gapPx - vh).takeIf { it > -vh }
+                first != null -> first.unadjustedOffset.toFloat()
+                else -> null
+            }
+        }
+    }
+    val onPage = pumpkinTop?.let { kotlin.math.abs(it) < viewH * 0.15f } ?: false
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        pumpkinTop?.let { top -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = top }) { pumpkin() } }
+        Scaffold(
+            timeText = { if (!onPage) TimeText() },
+            vignette = { if (!onPage) Vignette(vignettePosition = VignettePosition.TopAndBottom) },
+            positionIndicator = { PositionIndicator(scalingLazyListState = state) }
         ) {
-            item(key = "pumpkin") { Box(Modifier.fillParentMaxSize()) { pumpkin() } }
-            houseRooms(summary, nowMs, onOpenRoom)
+            ScalingLazyColumn(
+                state = state,
+                autoCentering = AutoCenteringParams(itemIndex = 0),
+                contentPadding = PaddingValues(start = pad, end = pad, top = 24.dp, bottom = 40.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item(key = "pumpkin") {
+                    Box(Modifier.fillParentMaxSize().clickable(onClick = onPumpkinTap)
+                        .semantics { contentDescription = summary?.let { "Equivalent age ${it.age}. Open on phone" } ?: "Hauntspan. Open on phone" })
+                }
+                houseRooms(summary, nowMs, onOpenRoom)
+            }
         }
     }
 }
@@ -158,12 +190,14 @@ internal fun RoomCard(r: WatchRoom, onClick: () -> Unit) {
         }
         Text(r.name, style = MaterialTheme.typography.button, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(r.value, style = MaterialTheme.typography.caption1, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false))
+                modifier = Modifier.weight(1f))
             if (r.change.isNotBlank()) {
                 Spacer(Modifier.width(8.dp))
-                Text(r.change, style = MaterialTheme.typography.caption1.copy(fontWeight = FontWeight.Bold), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // User update 3 Dec: the years sit at the right end of the card.
+                Text(r.change, style = MaterialTheme.typography.caption1.copy(fontWeight = FontWeight.Bold), color = color, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
             }
         }
     }
