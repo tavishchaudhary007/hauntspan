@@ -13,7 +13,7 @@ settings to run. The code and PC tests are mine.
       thread pool first and a batched GPU detector only if that is not enough; box difference on one line
 - [x] 5. Bigger batches: probed at warm-up, logged with the GPU name
 - [x] 6. Chatterbox fp16 (`fp16`, Chatterbox only; off = today's output): named fp32 exceptions, fp32/fp16 clips side by side
-- [ ] 7. Shorter replies: the Future Self call prompt only
+- [x] 7. Shorter replies: the Future Self call prompt only
 - [ ] 8. Greeting cache: one greeting per future per day, rendered after the sync gate, Gemini told it already greeted; live greeting on a miss
 - [ ] 9. NVENC (`nvenc`): probe once at startup with a log line, libx264 fallback
 - [ ] 10. Overlap (`overlap`): only for the steps that really overlap; dropped if the measured gain is under 10 %
