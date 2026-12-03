@@ -137,9 +137,13 @@ class PrepareWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         when (s.phase) {
             PreparePhase.READY -> {
                 LabLog.i("prepare", "ready")
-                if (AnnounceRule.decide(s, true, AppPresence.now(c)) == Announce.NOTIFICATION && PrepareStore.claimAnnounce(c, Announced.NOTIFICATION)) PrepareNotes.ready(c)
-                // The greetings and chip answers, as before. It waits while a preparation runs (it does not now).
-                runCatching { LabCacheWorker.enqueue(c) }
+                val presence = AppPresence.now(c)
+                if (AnnounceRule.decide(s, true, presence) == Announce.NOTIFICATION && PrepareStore.claimAnnounce(c, Announced.NOTIFICATION)) PrepareNotes.ready(c)
+                // Task 4 (4 Dec): the greetings and chip answers are rendered in THIS session (the old full-mode job opened a second
+                // session and rebuilt it). Only while the user is away, so a call that starts now never shares the GPU with them;
+                // otherwise they are made after the call ends (LabController.endCall).
+                val sid = s.sessionId
+                if (sid != null && !presence.foreground) runCatching { LabCacheWorker.enqueueForSession(c, sid) }
             }
             PreparePhase.FAILED, PreparePhase.EXPIRED -> {
                 LabLog.i("prepare", "ended: ${s.phase} (${s.error})")

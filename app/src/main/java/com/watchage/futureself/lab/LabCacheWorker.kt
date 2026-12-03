@@ -42,10 +42,14 @@ class LabCacheWorker @AssistedInject constructor(
         // that lab finds its opening line ready. The cache keys hold the model versions, so either lab's clips are reused only as built.
         val lab = if (LabDevice.lastLabModal(applicationContext))
             LabClient(OkHttpClient(), prefix = LabEndpoint.MODAL, deviceId = LabDevice.id(applicationContext)) else LabClient(OkHttpClient())
-        if (!lab.configured) return Result.success()
+        // Task 4 (4 Dec): every skip says why (the job used to return silently, so a missing greeting left no trace).
+        if (!lab.configured) { LabLog.i("cache", "background build skipped: no lab configured"); return Result.success() }
         val saved = SavedRecording(LabStore.work(applicationContext))
-        if (!saved.valid()) return Result.success()
+        if (!saved.valid()) { LabLog.i("cache", "background build skipped: no valid saved recording"); return Result.success() }
         val sync = LabCacheSync(applicationContext, lab)
+        // Task 4: session mode. The greetings and chip answers are rendered in the session the call or the preparation already has,
+        // so nothing is uploaded, built or opened again, and the session is left open for the call.
+        inputData.getString(KEY_SESSION)?.let { sid -> return inSession(lab, sync, sid) }
         // PC-9.1 gate: today's looks ages come from the very same function the Future Self screen uses, from the same
         // inputs. Without them the job does nothing: no lab build on a guessed age.
         val savedAge = runCatching { applicationContext.dataStore.data.first()[com.watchage.CHRONOLOGICAL_AGE_KEY] }.getOrNull()
@@ -54,8 +58,8 @@ class LabCacheWorker @AssistedInject constructor(
         val chron = today.chronological.coerceIn(10.0, 110.0)
         val ages = LabConstants.TIMELINES.associateWith { id -> today.looks.getValue(Timeline.entries.first { it.id == id }).looksAge.coerceIn(10.0, 110.0) }
         val declining = today.looks.values.firstOrNull { it.declining }?.timeline?.id ?: Timeline.AS_IS.id
-        val versions = lab.versions() ?: return Result.success()          // the lab is asleep: nothing to do
-        val hash = sync.recordingHash() ?: return Result.success()
+        val versions = lab.versions() ?: run { LabLog.i("cache", "background build skipped: the lab is asleep"); return Result.success() }
+        val hash = sync.recordingHash() ?: run { LabLog.i("cache", "background build skipped: no recording hash"); return Result.success() }
         val buckets = ages.mapValues { (_, a) -> LabCache.bucket(maxOf(a, chron)) }
         val cache = LabCache(sync.root, hash)
         val plan = cache.plan(buckets, versions)
@@ -65,7 +69,9 @@ class LabCacheWorker @AssistedInject constructor(
         val habit = runCatching { today.registry.steps().firstOrNull()?.habit?.label }.getOrNull()
         val greetings = if (versions["filler_clip"] == null) emptyList() else GreetingLine.jobs(today.looks, habit, today.chronological)
             .filter { cache.greetingMissing(it.timeline.id, it.bucket, it.age, it.hash, it.sentences.size, versions).isNotEmpty() }
-        if (!plan.needsBuild && !fillers.needsBuild && greetings.isEmpty() && !chipsMissing(cache, versions, ages.mapValues { (_, a) -> maxOf(a, chron) })) return Result.success()
+        if (!plan.needsBuild && !fillers.needsBuild && greetings.isEmpty() && !chipsMissing(cache, versions, ages.mapValues { (_, a) -> maxOf(a, chron) })) {
+            LabLog.i("cache", "background build: nothing missing"); return Result.success()
+        }
         LabLog.i("cache", "background build for buckets $buckets, ${plan.missing.size} items, ${fillers.missing.size} filler clips and ${greetings.size} greetings to build")
         val up = LabUpload(saved.photo, saved.video, saved.consent, ages, chron, declining)
         val sid = runCatching { sync.open(up) }.getOrElse { e ->
@@ -169,6 +175,34 @@ class LabCacheWorker @AssistedInject constructor(
         cache.evict()
     }
 
+    /**
+     * Task 4 session mode: today's greetings (exact looks age, same keys and checks as before) and then the chip answers, rendered in
+     * [sid] with the lab's /prerender, which waits while a call line is being made and gives way to /speak between stages. A greeting
+     * already stored is never rendered again; one job at a time (unique work), so two greetings are never made at once.
+     */
+    private suspend fun inSession(lab: LabClient, sync: LabCacheSync, sid: String): Result {
+        val savedAge = runCatching { applicationContext.dataStore.data.first()[com.watchage.CHRONOLOGICAL_AGE_KEY] }.getOrNull()
+        val today = runCatching { FutureAges.today(repository.observeAll().first(), LocalDate.now(), savedAge = savedAge) }.getOrNull()
+            ?: run { LabLog.i("greeting", "session build skipped: today's looks ages are not available"); return Result.success() }
+        val versions = lab.versions() ?: run { LabLog.i("greeting", "session build skipped: the lab is not answering"); return Result.success() }
+        val hash = sync.recordingHash() ?: run { LabLog.i("greeting", "session build skipped: no recording hash"); return Result.success() }
+        val chron = today.chronological.coerceIn(10.0, 110.0)
+        val ages = LabConstants.TIMELINES.associateWith { id -> maxOf(today.looks.getValue(Timeline.entries.first { it.id == id }).looksAge.coerceIn(10.0, 110.0), chron) }
+        val cache = LabCache(sync.root, hash)
+        val habit = runCatching { today.registry.steps().firstOrNull()?.habit?.label }.getOrNull()
+        val greetings = if (versions["filler_clip"] == null) emptyList() else GreetingLine.jobs(today.looks, habit, today.chronological)
+            .filter { cache.greetingMissing(it.timeline.id, it.bucket, it.age, it.hash, it.sentences.size, versions).isNotEmpty() }
+        val chips = chipsMissing(cache, versions, ages)
+        LabLog.i("greeting", "session build in ${sid.take(6)}: ${greetings.size} greetings to render, chips missing ${if (chips) "yes" else "no"}")
+        if (greetings.isEmpty() && !chips) return Result.success()
+        renderGreetings(lab, sid, cache, versions, greetings)
+        if (chips) {
+            val step = runCatching { today.registry.steps().firstOrNull() }.getOrNull()
+            renderChips(lab, sid, cache, versions, ages, chron, step?.habit?.label, step?.habit?.stepText, step?.yearsSaved)
+        }
+        return Result.success()                                   // the session stays open: it is the call's
+    }
+
     private fun chipsMissing(cache: LabCache, versions: Map<String, String>, ages: Map<String, Double>): Boolean =
         versions["filler_clip"] != null && ages.any { (tl, age) -> ChipPlan.QUESTIONS.any { !cache.chipStored(tl, LabCache.bucket(age), age, it, versions) } }
 
@@ -179,6 +213,20 @@ class LabCacheWorker @AssistedInject constructor(
 
         /** BP-11: a cancelled preparation stops the queued cache build too. */
         fun cancel(context: Context) { WorkManager.getInstance(context).cancelUniqueWork(NAME) }
+
+        private const val KEY_SESSION = "session"
+
+        /**
+         * Task 4: greetings and chips in an existing session [sid] (after a call ends, or a preparation finished while the app was
+         * in the background). Any network (the clips are small); KEEP, so a second request while one runs adds nothing.
+         */
+        fun enqueueForSession(context: Context, sid: String) {
+            val req = OneTimeWorkRequestBuilder<LabCacheWorker>()
+                .setInputData(androidx.work.workDataOf(KEY_SESSION to sid))
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(NAME, ExistingWorkPolicy.KEEP, req)
+        }
 
         /** Queued after a successful sync; one at a time. */
         fun enqueue(context: Context) {

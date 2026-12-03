@@ -9,7 +9,9 @@
 - [~] 4. P2: mic diagnostics corrected (peak since the last turn, dBFS); unprompted turns never cut in and are not rendered if still
       unprompted (no turn is blocked by the meter or by the transcription alone). Waiting for calls.
 - [ ] 5. P4: lip-sync bases and think clips cached on the phone; upload timing per item.
-- [ ] 6. P5: greeting skip reasons logged; missing greeting rendered in the restore build.
+- [~] 6. P5 (4 Dec): cause found (HealthSyncWorker is never scheduled); skip reasons logged; greetings and chips rendered in the
+      existing session after a call ends or after a background preparation (no second session). Waiting for a phone check.
+- [ ] 6b. First sentence 30 s against about 12 s later: stage-by-stage comparison from `modal app logs` captured during a call.
 - [ ] 7. P7: second future after the first is callable (lab and phone).
 - [ ] 8. P8: `/selfcheck name=voice` samples A-D, fp16 and fp32; recording-quality checks (layout shown first).
 - [ ] 9. Avatar features on the phone (only after the privacy approval).

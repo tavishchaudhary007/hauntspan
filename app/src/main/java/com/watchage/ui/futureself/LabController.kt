@@ -1108,6 +1108,9 @@ class LabController(
         voice?.release(); voice = null
         abandonFocus()
         set { it.copy(calling = false, callState = null, candlelight = false) }
+        // Task 4 (4 Dec): after the call the GPU is free: today's missing greetings (and chips) are rendered in this same session, so
+        // the next call opens with its greeting at once. Already stored ones are skipped; nothing is uploaded or rebuilt.
+        labSession?.let { sid -> runCatching { com.watchage.futureself.lab.LabCacheWorker.enqueueForSession(context, sid) } }
     }
 
     /** RC-1.3: one media focus request for the whole call (the players do not ask on their own). */
