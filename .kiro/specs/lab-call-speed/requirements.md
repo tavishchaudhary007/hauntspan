@@ -117,3 +117,52 @@ Video chunk streaming (it changes /speak).
 - Targets: proposed after the baseline. TensorRT: left out.
 - Order of work: baseline, warm-up, LivePortrait source reuse, detection and parsing, bigger batches, Chatterbox fp16, shorter
   replies, greeting cache, NVENC, overlap, chip answers and thinking clips.
+
+## Round 2 (3 Dec evening): replies in 12-17 s without a visible quality loss (PLAN, not approved)
+
+Target, not a promise: 12-17 s from the question to the first clip on screen for a free-form reply. Evidence for this round is the 3 Dec read of the code
+and the two benchmark runs (73-frame line, T4). Nothing here is measured on the new build.
+
+- **SP-10 Prepare MuseTalk avatars before the call.** `LipSyncer._avatar` prepares all idle-loop frames lazily on the first lip sync (about 38 s per
+  future on a T4, scaled from 13.9 s for 73 frames). It is moved to setup and background work.
+  - SP-10.1 Both futures: a face box, landmarks, parsing mask and VAE reference latents for every idle-loop frame. Detection and parsing still run on
+    every frame; only the time they run changes. The same MuseTalk code and settings, so the output is the same as the lazy path.
+  - SP-10.2 The first future is prepared in setup; the second after setup is done, in the background. Background prep stops between 25-frame chunks when a
+    call line arrives, and starts again after the call is quiet. One attempt and one retry per future, then it is left to the first line (the lazy path). No retry loop.
+  - SP-10.3 Key: the sha256 of the idle-loop video, MuseTalk commit, the mask settings (cheek 50, top 0.62), crop margin and batch-independent code version.
+    Any change means a rebuild. Exact looksAge and the 2-year buckets are untouched: the idle loop is still made at the exact age's strength.
+  - SP-10.4 Lives in memory and the session's `/tmp` folder only. Cleared on `/session/close`, 15 min idle expiry, a recording change and a data-deletion request. Never in the Modal Volume.
+    After a Colab or Modal restart the next setup prepares again (a cache miss costs the old lazy prep, never an error).
+  - SP-10.5 Fix the "prerender gave up after 30 tries" fault by its cause. In `background_render`, a try was used up every 0.5 s while another render held
+    `render_lock` (the 140 s warm-up line, or a call line), so 30 tries lasted 15 s and the message blamed the call. Only a real "gave way to a call line" counts as a try;
+    waiting for the lock waits against one overall deadline (10 min), with the real reason in the log. The retry count stays at 30 for real give-ways.
+- **SP-11 VAE decode.** First measure, in a benchmark cell, the split of `mt.vae_decode` into decode and GPU-to-CPU copy, and compare channels_last, cuDNN benchmark,
+  `torch.inference_mode`, fp16 as is, batch 8, 12, 16 and 24, pinned memory. Adopt only what wins and keeps the same pixels (max difference stated).
+  cuDNN autotune and warm-up happen at setup, not in a call. No batch above the current peak-VRAM budget (14.7 GB peak today).
+- **SP-12 Matte cache and GPU pack.** The matte of each idle-loop frame is computed once (per future), after SP-10. Whether the original matte is good after lip sync is
+  checked first, side by side, at the mouth, jaw, hair and silhouette; if not, the matte is cached only outside the mouth/jaw box and recomputed inside it. Resize, blur
+  and pack move to the GPU only if the benchmark shows a net gain. CPU path stays as the fallback. Which encoder runs is logged; NVENC is not fixed in this round.
+- **SP-13 No intermediate video.** MuseTalk hands frames to the compositor through a bounded queue instead of writing a silent `mp4v` file, muxing and decoding it again.
+  Flag with the old path as the fallback. Frame order, the 1440 x 1280 packed alpha, audio sync, captions and cancellation are unchanged.
+- **SP-14 Overlap.** While MuseTalk makes batch N+1, a second thread composites and encodes the finished frames. Bounded queue (at most 2 batches). Never two lip syncs at once.
+  The `/speak` NDJSON contract and the pile-up fix are unchanged; the phone still gets one complete MP4 per sentence. Dropped if the median gain is under 10 %.
+  Shares its gain with SP-12 (the composite time is counted once).
+- **SP-15 Start the first sentence earlier.** Today `LabController.onTurnComplete` waits for Gemini's whole turn, then sends all sentences in one `/speak`. First only measure
+  the gap between the first complete sentence and `turnComplete` (log lines, no behaviour change). Build it only if the median gap is over 1 s. Needs a rule for a second `/speak` that does not cancel the first.
+  Complete sentences only. Ghost Doctor is not touched.
+- **SP-16 20 fps experiment (last).** Only after SP-10 to SP-14 are measured. Side-by-side clip at 25 and 20 fps; it stays off unless the user approves it. 15 fps, 12.5 fps,
+  Chatterbox Turbo and TensorRT are out of scope.
+
+### Benchmark rules for every SP-10 to SP-16 task
+Same recording, future, looksAge, sentence, hardware and model versions. At least 3 runs, the median reported; cold and warm kept apart.
+Per task: cold first reply, warm first reply, later sentences, setup and background prep time, `mt.vae_decode` and the GPU-to-CPU copy, composite and encode,
+peak VRAM and system RAM, queue waiting, and the time until the first clip plays on the phone (from `LabLog`). Savings of overlapping stages are not added twice.
+
+### Modal cost rules (this round)
+L4 only. No more CPU or RAM, no extra GPU container, no change to `scaledown_window`, session expiry or max containers. The GPU is not kept awake to hold features.
+Features are rebuilt only on a cache miss. Background prep never retries without a limit and is skipped for a future that is not used. Billed GPU seconds
+(setup, background renders, warm-up, live replies) are measured before and after and the estimated cost compared. Anything that raises recurring cost or lowers visible quality needs the user's yes first.
+
+### Constraints kept
+Word timing, exact looksAge, per-frame reference preparation, voice quality, 25 fps, the 256 px MuseTalk crop, 1440 x 1280 output, consent, under-18 protection,
+data deletion, captions and every fallback. No change to the call UI, Ghost Doctor or other screens.

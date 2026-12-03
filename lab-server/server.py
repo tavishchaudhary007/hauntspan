@@ -131,7 +131,8 @@ FILLERS: list[tuple[str, str | None, float]] = [
 
 THINK_COUNT = 3
 BG_QUIET_S = 20.0      # background renders wait this long after the last call line (fix 3 Dec)
-BG_TRIES = 30
+BG_TRIES = 30          # real give-ways to a call line, per sentence
+BG_DEADLINE_S = 600.0  # one clock for all waiting of a background render (task 13)
 THINK_SECONDS = 2.5
 THINK_SPOTS = (0.35, 0.65, 0.95)       # where in the idle clip each thinking clip starts (fraction of the free length)
 
@@ -1026,11 +1027,23 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
 
     def background_render(s: Session, tl: str, text: str, tag: str = "") -> tuple[Path | None, bool]:
         """A /prerender sentence that never holds up a call: it waits while the call is busy, renders under the session's render
-        lock, and stops at its next stage when a /speak arrives (then waits and starts again). Gives up after BG_TRIES."""
-        for _ in range(BG_TRIES):
-            while call_busy(s):
+        lock, and stops at its next stage when a /speak arrives (then waits and starts again).
+        Spec lab-call-speed task 13: waiting (for a call, or for the render lock) counts against one BG_DEADLINE_S clock and never
+        uses up a try. Only a real give-way to a call line counts as one of BG_TRIES. It also stops at once when the session is
+        wiped (closed, idle, deleted). The log line says which of the three ended it."""
+        deadline = time.monotonic() + BG_DEADLINE_S
+        gave_way = 0
+        while gave_way < BG_TRIES:
+            if not s.root.exists():
+                print(f"[prerender] {tag}: stopped, the session was closed or expired", flush=True)
+                return None, False
+            if time.monotonic() >= deadline:
+                print(f"[prerender] {tag}: gave up after {BG_DEADLINE_S:.0f} s of waiting ({gave_way} give-ways to a call)", flush=True)
+                return None, False
+            if call_busy(s):
                 time.sleep(0.5)
-            if not s.render_lock.acquire(timeout=0.5):
+                continue
+            if not s.render_lock.acquire(timeout=0.5):      # another render holds it: wait, no try used
                 continue
             ev = threading.Event()
             with calls_lock:
@@ -1040,12 +1053,13 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     continue
                 return render_or_fallback(s, tl, text, {"stage": "queued", "t": time.time(), "cancel": ev}, tag)
             except SpeakCancelled:
-                print(f"[prerender] {tag}: gave way to a call line, will start again", flush=True)
+                gave_way += 1
+                print(f"[prerender] {tag}: gave way to a call line ({gave_way}/{BG_TRIES}), will start again", flush=True)
             finally:
                 with calls_lock:
                     bg_cancels.discard(ev)
                 s.render_lock.release()
-        print(f"[prerender] {tag}: gave up after {BG_TRIES} tries (the call kept the lab busy)", flush=True)
+        print(f"[prerender] {tag}: gave up after {BG_TRIES} give-ways to call lines", flush=True)
         return None, False
 
     def check_sentences(sentences: list[str]) -> list[str]:

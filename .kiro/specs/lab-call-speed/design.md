@@ -108,3 +108,31 @@ turn one off and compare.
   filler limit is unchanged.
 - GPU checks (yours, cell 7d): pixel diff of cached vs uncached LivePortrait source features, fp16 vs fp32 clip, batched vs per-frame
   box difference, per-stage table before and after each flag.
+
+## Round 2 design (3 Dec evening, PLAN not approved)
+
+**Prerender fault (SP-10.5).** `server.py` `background_render`: `for _ in range(BG_TRIES)` counts a try when `s.render_lock.acquire(timeout=0.5)` fails and when `call_busy` is
+true after the lock is taken. The 140 s `warm_up` (line 801-856) holds `render_lock`, so both futures' prerender jobs used 30 tries in 15 s. Change: a try counts only on
+`SpeakCancelled`; lock waits and busy waits sleep inside one deadline (`BG_DEADLINE_S`, 600 s); the give-up line names the reason (`deadline`, `cancelled N times`).
+
+**Avatar prep (SP-10).** `LipSyncer.prepare_avatar(base, should_yield)` runs `_read`, `_boxes`, then `_prepare` in 25-frame chunks (the batched functions in `musetalk_fast.py` are
+unchanged, so each frame is still detected and parsed), calls `should_yield()` between chunks and returns a partial result nowhere: an interrupted prep is dropped and redone whole
+(a half avatar is never used). `_avatar` keeps the cache dict but keys it by `sha256(video)` plus a `PREP_VERSION` string; `drop_avatar(key)` is called from the session
+close, expiry and delete paths. `server.py` `prepare_lip_bases` makes the loop, then calls `models.prepare_avatar` for the first future; a post-setup job does the second under
+the `call_busy` check. Both run on the GPU lane (`gpu.submit`) so they never overlap a lip sync. One retry, then the lazy path stays as it is.
+Memory per future: latents 3-7 MB (VRAM, fp16/fp32), masks about 30 MB, frames about 150 MB RAM.
+
+**VAE decode (SP-11).** `_unet_decode` times `decode_latents` as `mt.vae_decode`, which includes the `.cpu().numpy()` copy. A split into `mt.vae_decode_gpu` and `mt.vae_copy` is added
+(both synchronized by `timing`). The experiments run in a benchmark cell with the same input; only wins are made the default, with warm-up in `probe_batches` time.
+
+**Matte and pack (SP-12).** `Compositor.matte_for(index)` returns a cached 720 x 1280 matte per idle frame (computed from the un-lip-synced loop frame, or the lip-synced
+one for the first use when the side-by-side says the original is not safe). `pack_frame` gets a torch version (`pack_frame_gpu`) behind a flag; the CPU function stays and is the fallback on any error.
+
+**Frames, not a file (SP-13/14).** `LipSyncer.lipsync_frames(base, start, audio)` is a generator of blended BGR frames. A bounded `queue.Queue(maxsize=2 batches)` feeds a
+compositor thread that packs, writes to ffmpeg's stdin (audio from the WAV as before) and finishes the MP4. A cancel sets one event; both sides stop and the ffmpeg process is killed.
+The old `lipsync()` plus `composite()` stays behind the flag `frame_queue` (default on only after the benchmark).
+
+**Gemini first sentence (SP-15).** `LabController.onText` already receives text as it streams; a log-only change records the time of the first sentence end and of `turnComplete`.
+If built: the first sentence goes in a `/speak` with `more=true`; the lab keeps the job open for the rest instead of cancelling it (needs a contract note and a test with the pile-up fix).
+
+**Data and cost.** Nothing new is persisted. Billed seconds come from the lab's `[timing]` lines plus Modal's dashboard.
