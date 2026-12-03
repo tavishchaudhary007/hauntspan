@@ -927,11 +927,28 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                 return models.voice_only(s.path(f"{tl}_idle.mp4"), s.cursor.get(tl, 0.0) % IDLE_LOOP_S, wav, out), False
             return None, False
 
+    # One user per lab: a call in any session holds back background renders in every session (the phone's background build
+    # opens a session of its own next to the call's).
+    calls = {"running": 0, "last": 0.0}
+    calls_lock = threading.Lock()
+    bg_cancels: set = set()
+
     def call_busy(s: Session) -> bool:
-        """A call line is being made, or one ended less than BG_QUIET_S ago (the next turn is likely close)."""
-        with s.lock:
-            running = any(not j.done for j in s.speaks.values())
-        return running or time.time() - s.last_speak < BG_QUIET_S
+        """A call line is being made anywhere on this lab, or one ended less than BG_QUIET_S ago (the next turn is likely close)."""
+        with calls_lock:
+            return calls["running"] > 0 or time.time() - calls["last"] < BG_QUIET_S
+
+    def call_started() -> None:
+        with calls_lock:
+            calls["running"] += 1
+            calls["last"] = time.time()
+            for ev in list(bg_cancels):         # a background render in progress stops at its next stage
+                ev.set()
+
+    def call_ended() -> None:
+        with calls_lock:
+            calls["running"] = max(0, calls["running"] - 1)
+            calls["last"] = time.time()
 
     def background_render(s: Session, tl: str, text: str, tag: str = "") -> tuple[Path | None, bool]:
         """A /prerender sentence that never holds up a call: it waits while the call is busy, renders under the session's render
@@ -942,8 +959,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             if not s.render_lock.acquire(timeout=0.5):
                 continue
             ev = threading.Event()
-            with s.lock:
-                s.bg_cancels.add(ev)
+            with calls_lock:
+                bg_cancels.add(ev)
             try:
                 if call_busy(s):
                     continue
@@ -951,8 +968,8 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             except SpeakCancelled:
                 print(f"[prerender] {tag}: gave way to a call line, will start again", flush=True)
             finally:
-                with s.lock:
-                    s.bg_cancels.discard(ev)
+                with calls_lock:
+                    bg_cancels.discard(ev)
                 s.render_lock.release()
         print(f"[prerender] {tag}: gave up after {BG_TRIES} tries (the call kept the lab busy)", flush=True)
         return None, False
@@ -1054,7 +1071,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             job.emit({"done": True})
         finally:
             job.done = True
-            s.last_speak = time.time()
+            call_ended()
             look.shutdown(wait=False, cancel_futures=True)
             order = ["queued", "tts", "age_voice", "motion", "lipsync", "composite"]
             parts = ", ".join(f"{k} {totals[k]:.1f} s" for k in order if totals.get(k, 0.0) >= 0.05)
@@ -1094,9 +1111,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                         other.cancel.set()
                 job = SpeakJob(rid)
                 s.speaks[rid] = job
-                s.last_speak = time.time()
-                for ev in list(s.bg_cancels):       # a background render in progress stops at its next stage
-                    ev.set()
+                call_started()
                 for old in [k for k, j in s.speaks.items() if j.done and k != rid][:-8]:
                     s.speaks.pop(old, None)
                 print(f"[speak] {tag0} {len(sentences)} sentences ({sum(len(x) for x in sentences)} chars)", flush=True)

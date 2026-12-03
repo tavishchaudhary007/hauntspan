@@ -55,3 +55,22 @@ def test_a_call_line_goes_before_the_waiting_prerender_sentences(tmp_path, monke
             break
         time.sleep(0.1)
     assert st["done"] and len(st["items"]["chip_0"]) == 6 and all(st["synced"]["chip_0"])   # the prerender still finishes, whole
+
+
+def test_a_prerender_in_another_session_gives_way_too(tmp_path, monkeypatch):
+    """The phone's background build opens its own session next to the call's; its prerender must not slow the call."""
+    monkeypatch.setattr(server, "BG_QUIET_S", 0.5)
+    flags.reset()
+    models = Slow()
+    c = TestClient(create_app(models, SessionStore(tmp_path / "s"), TOKEN, sentence_timeout=30.0))
+    bg, _ = ready(c)
+    call, _ = ready(c)
+    time.sleep(0.6)
+    chips = [f"Background line {i}." for i in range(6)]
+    c.post("/prerender", json={"session_id": bg, "timeline": "as_is", "items": [{"key": "chip_0", "sentences": chips}]}, headers=AUTH)
+    time.sleep(0.4)
+    t0 = time.time()
+    r = c.post("/speak", json={"session_id": call, "timeline": "as_is", "sentences": ["Call line."], "request_id": "c-1"}, headers=AUTH)
+    took = time.time() - t0
+    lines = [json.loads(x) for x in r.text.splitlines() if x.strip()]
+    assert lines[0]["url"] and took < 3.0, f"the call line waited {took:.1f} s behind another session's prerender"
