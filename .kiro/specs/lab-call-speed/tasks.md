@@ -15,7 +15,7 @@ settings to run. The code and PC tests are mine.
 - [x] 6. Chatterbox fp16 (`fp16`, Chatterbox only; off = today's output): named fp32 exceptions, fp32/fp16 clips side by side
 - [x] 7. Shorter replies: the Future Self call prompt only
 - [x] 8. Greeting cache: one greeting per future per day, rendered after the sync gate, Gemini told it already greeted; live greeting on a miss
-- [ ] 9. NVENC (`nvenc`): probe once at startup with a log line, libx264 fallback
+- [x] 9. NVENC (`nvenc`): probe once at startup with a log line, libx264 fallback
 - [ ] 10. Overlap (`overlap`): only for the steps that really overlap; dropped if the measured gain is under 10 %
 - [ ] 11. Chip answers (Worker `/script`, at most 3 chips per future, rate limited per device, only when the lab is reachable, else
       skipped silently and the on-device lines used) and silent thinking clips (after the existing fillers, filler limit unchanged)
