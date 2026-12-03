@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -366,6 +367,17 @@ fun LabCallContent(
         val controlsTop = hPx - nav - with(density) { CONTROLS_DP.dp.toPx() }
         val fit = remember(person, wPx, hPx, controlsTop, sourceHeight) { com.watchage.futureself.CallFraming.labPerson(wPx, hPx, controlsTop, person, sourceH = sourceHeight) }
         val screenPerson = person?.let { fit.box(it) }
+        // Spec real-call-framing (3 Dec): the person is drawn bigger and higher (one fit for every clip of the call, set before the
+        // first frame). The pumpkin seat, the backdrop crop and the colour grade keep using [fit] above, so they do not move or change.
+        val statusTop = androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat()
+        val faceFit = remember(fit, person, wPx, hPx, controlsTop, sourceHeight, statusTop) {
+            with(density) {
+                com.watchage.futureself.CallFraming.labFace(fit, wPx, hPx, controlsTop, person, headTopPx = statusTop + FACE_HEAD_TOP_DP.dp.toPx(),
+                    edgeMarginPx = com.watchage.futureself.Handheld.MAX_PX + 4.dp.toPx(), sourceH = sourceHeight).also {
+                    if (!inspection) android.util.Log.i("LabCall", "framing: scale ${"%.2f".format(fit.scale)} -> ${"%.2f".format(it.fit.scale)}, face centre ${(it.faceCenterY / controlsTop * 100).toInt()}% of the call area, ${it.limit}")
+                }.fit
+            }
+        }
         // RC-3: one backdrop transform for the porch and the pumpkin; the crop shifts, or the pumpkin moves to the
         // corner, when the person would cover it. Layers: backdrop, pumpkin, person, captions, controls.
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -382,7 +394,7 @@ fun LabCallContent(
                 }
             }
         }
-        val rect = floatArrayOf(fit.left, fit.top, fit.picW * fit.scale, fit.picH * fit.scale)
+        val rect = floatArrayOf(faceFit.left, faceFit.top, faceFit.picW * faceFit.scale, faceFit.picH * faceFit.scale)
         val driftScale = if (still || saver) 1f else Handheld.coverScale(wPx)
         // RR-3.5: ONE layer moves the backdrop and the person together (never separately); RR-3.4: a 0.5 px softness on it (API 31+).
         Box(Modifier.fillMaxSize().graphicsLayer {
@@ -394,8 +406,8 @@ fun LabCallContent(
                 if (ui.candlelight || (playerA == null && playerB == null)) {
                     if (LocalInspectionMode.current && !ui.candlelight) PersonPlaceholder(rect) else candlelightFace()
                 } else {
-                    playerA?.let { PackedVideo(it, rect, fit.scale, look, Modifier.fillMaxSize().alpha(aOn)) }
-                    playerB?.let { PackedVideo(it, rect, fit.scale, look, Modifier.fillMaxSize().alpha(1f - aOn)) }
+                    playerA?.let { PackedVideo(it, rect, faceFit.scale, look, Modifier.fillMaxSize().alpha(aOn)) }
+                    playerB?.let { PackedVideo(it, rect, faceFit.scale, look, Modifier.fillMaxSize().alpha(1f - aOn)) }
                 }
             }
         }
@@ -573,6 +585,8 @@ private fun CameraUnity(clock: LookClock) {
 
 /** The call controls' reserved height above the navigation bar (bar, switch pill and padding), RC-2.3. */
 private const val CONTROLS_DP = 168
+/** The head top stays below the age and timer at the top of the call (status bar + this). */
+private const val FACE_HEAD_TOP_DP = 64
 
 // ---------------------------------------------------------------- previews (FR-D, FSV2-10)
 

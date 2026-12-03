@@ -157,6 +157,77 @@ object CallFraming {
     /** Light unsharp strength when the picture is drawn above 1.0x (bilinear plus this). */
     const val UPSCALE_SHARPEN = 0.25f
 
+    // ------------------------------------------------------------ real call: face framing (spec real-call-framing, 3 Dec)
+
+    /** Tunable starting values (user: 15-20% bigger, face centre about 42-45% of the call area). */
+    object Face {
+        /** How much bigger than [labPerson]'s fit the person is drawn. */
+        const val SCALE = 1.18f
+        /** The face centre's height, as a share of the call area (screen top to the controls' top). */
+        const val CENTER_Y = 0.435f
+        const val SIDE_CUT = 0.01f
+        /** The most screen px per picture px the face framing draws (labPerson stops at 2.0, or 1.5 for a small source). */
+        const val MAX_UPSCALE = 2.4f
+    }
+
+    /** Why the face fit ended where it did (for the log and the tests). */
+    enum class FaceLimit { NONE, GREW_TO_HIDE_EDGE, LOWERED_TO_HIDE_EDGE, LOWERED_FOR_HEAD, SCALE_CAP }
+
+    data class FaceFit(val fit: PersonFit, val limit: FaceLimit, val faceCenterY: Float)
+
+    /**
+     * The real call's face framing, display side only: [base] (from [labPerson]) drawn [Face.SCALE] bigger, with the face (the top
+     * [FACE_SHARE] of the matte [box], an approximation: the lab sends no face landmarks) centred sideways and its centre at
+     * [Face.CENTER_Y] of the call area (0 to [controlsTop]). A cut edge of the photo (the matte reaching the picture's bottom, at or past
+     * [WAIST_CUT], or a side) stays at least [edgeMarginPx] beyond the SCREEN edge (the full bottom, not the controls' top, since the
+     * controls are see-through), so it never shows. When the target would expose it: the scale grows just enough (never past
+     * [Face.MAX_UPSCALE]), else the face sits lower than the target (the closest safe result). The head top never goes above
+     * [headTopPx]. One fit for every clip of the call, so the face never jumps between idle, filler, thinking and speech.
+     */
+    fun labFace(base: PersonFit, vw: Float, vh: Float, controlsTop: Float, box: Box?, headTopPx: Float, edgeMarginPx: Float,
+                sourceH: Float = base.picH): FaceFit {
+        val b = box ?: return FaceFit(base, FaceLimit.NONE, Float.NaN)
+        val pw = base.picW; val ph = base.picH
+        // The face framing may go past labPerson's upscaling cap (the user asked for 15-20% bigger even when the fit is already at it),
+        // and grows further only to hide a cut edge, never past [Face.MAX_UPSCALE]. The renderer sharpens above 1.0x.
+        val sMax = max(Face.MAX_UPSCALE, base.scale)
+        var s = min(base.scale * Face.SCALE, sMax)
+        var limit = if (s < base.scale * Face.SCALE - 1e-4f) FaceLimit.SCALE_CAP else FaceLimit.NONE
+        val cutBottom = b.bottom >= WAIST_CUT
+        val cutLeft = b.left <= Face.SIDE_CUT
+        val cutRight = b.right >= 1f - Face.SIDE_CUT
+        val fy = b.top + FACE_SHARE * b.height / 2f                 // face centre, 0..1 of the picture
+        // The face never goes lower than it was (the user asked for higher); [Face.CENTER_Y] is the target when the old fit was lower.
+        val baseFace = base.top + fy * ph * base.scale
+        val target = min(Face.CENTER_Y * controlsTop, baseFace)
+        val bottomLine = if (cutBottom) vh + edgeMarginPx else controlsTop      // where the person's lowest row must reach (cut) or sit
+        // Vertical: a cut bottom needs (bottom - face centre) * ph * s >= bottomLine - target; grow s for it when allowed.
+        if (cutBottom) {
+            val need = (bottomLine - target) / max((b.bottom - fy) * ph, 1f)
+            if (need > s) {
+                if (need <= sMax) { s = need; limit = FaceLimit.GREW_TO_HIDE_EDGE } else { s = sMax; limit = FaceLimit.LOWERED_TO_HIDE_EDGE }
+            }
+        }
+        // Sides: a cut side must reach past the screen edge; both cut means the box must be wider than the screen.
+        if (cutLeft && cutRight) {
+            val need = (vw + 2f * edgeMarginPx) / max(b.width * pw, 1f)
+            if (need > s) { s = min(need, sMax); if (limit == FaceLimit.NONE) limit = FaceLimit.GREW_TO_HIDE_EDGE }
+        }
+        var top = target - fy * ph * s
+        if (cutBottom) {
+            val minTop = bottomLine - b.bottom * ph * s                 // the cut row at or below the screen bottom
+            if (top < minTop) { top = minTop; if (limit != FaceLimit.LOWERED_TO_HIDE_EDGE) limit = FaceLimit.LOWERED_TO_HIDE_EDGE }
+        }                                                               // an uncut body has no artificial edge: it may end anywhere
+        val headMin = headTopPx - b.top * ph * s
+        if (top < headMin) { top = headMin; limit = FaceLimit.LOWERED_FOR_HEAD }
+        // Horizontal: centred on the box, then pushed just enough to keep a cut side beyond the screen edge.
+        var left = vw / 2f - (b.left + b.right) / 2f * pw * s
+        if (cutLeft && !cutRight) left = min(left, -edgeMarginPx - b.left * pw * s)
+        if (cutRight && !cutLeft) left = max(left, vw + edgeMarginPx - b.right * pw * s)
+        val fit = PersonFit(left, top, s, pw, ph)
+        return FaceFit(fit, limit, top + fy * ph * s)
+    }
+
     /** The share of [p]'s area that [over] covers. */
     fun coverage(p: Box, over: Box): Float {
         val w = min(p.right, over.right) - max(p.left, over.left)
