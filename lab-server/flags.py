@@ -15,6 +15,7 @@ _DEFAULTS: dict[str, tuple[str, bool]] = {
     "nvenc": ("LAB_NVENC", True),                  # h264_nvenc encode with libx264 fallback
     "mux_copy": ("LAB_MUX_COPY", True),            # MuseTalk's silent frames get their voice by copying the picture, not re-encoding it
     "overlap": ("LAB_OVERLAP", False),             # next sentence's voice made while this one is in motion and lip sync (off until the baseline shows a gain of 10 % or more)
+    "think_clips": ("LAB_THINK_CLIPS", True),      # a few silent "thinking" clips per future, played after the fillers while an answer renders
 }
 
 _lock = threading.Lock()

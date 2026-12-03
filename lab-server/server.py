@@ -129,6 +129,34 @@ FILLERS: list[tuple[str, str | None, float]] = [
 ]
 
 
+THINK_COUNT = 3
+THINK_SECONDS = 2.5
+THINK_SPOTS = (0.35, 0.65, 0.95)       # where in the idle clip each thinking clip starts (fraction of the free length)
+
+
+def render_think_clips(s: Session, tl: str, idle: Path, gpu, models) -> None:
+    """Task 11: THINK_COUNT silent clips cut from different places of the future's idle clip (the same cheap cut as the nod: face and
+    idle only, no voice, so they carry no age). They are listed in the session's clips as think_0.. and the phone plays them after
+    its two fillers while an answer renders. Never fails the build: any problem logs a line and the call goes on without them."""
+    if not flags.get("think_clips"):
+        return
+    try:
+        dur = float(models.duration(idle))
+        if dur < THINK_SECONDS + 0.5:
+            print(f"[think] {tl}: idle clip too short ({dur:.1f} s), no thinking clips", flush=True)
+            return
+        t0 = time.time()
+        for i in range(THINK_COUNT):
+            out = s.path(f"{tl}_think_{i}.mp4")
+            if not out.exists():
+                gpu.submit(models.silent_segment, idle, (dur - THINK_SECONDS) * THINK_SPOTS[i], THINK_SECONDS, out).result()
+            s.clips[tl][f"think_{i}"] = out.name
+        print(f"[think] {tl}: {THINK_COUNT} thinking clips in {time.time() - t0:.1f} s", flush=True)
+    except Exception as e:     # noqa: BLE001 - optional extra
+        print(f"[think] {tl}: skipped ({type(e).__name__}: {str(e)[:120]})", flush=True)
+        for i in range(THINK_COUNT):
+            s.clips.get(tl, {}).pop(f"think_{i}", None)
+
 MIN_AGE = 18.0
 
 
@@ -371,6 +399,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                         clip = render_sentence(s, tl, text, name=f"{tl}_{name}")
                     s.clips[tl][name] = clip.name
                     step(f"fillers_{tl}")
+                render_think_clips(s, tl, idle, gpu, models)
             s.stage, s.progress, s.done = "ready", 1.0, True
             start_warmup(s)
         except Exception as e:     # noqa: BLE001 - the phone only needs the stage that failed
@@ -635,6 +664,7 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                     print(f"[cache] {s.id[:6]} filler {tl} {name} {'reused' if reused else f'rendered in {time.time() - tf:.1f} s'}", flush=True)
                     s.clips[tl][name] = clip.name
                     step(f"fillers_{tl}")
+                render_think_clips(s, tl, idle, gpu, models)
             s.stage, s.progress, s.done = "ready", 1.0, True
             start_warmup(s)
             print(f"[cache] {s.id[:6]} ready in {time.time() - t0:.1f} s", flush=True)
