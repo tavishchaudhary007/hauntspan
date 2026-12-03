@@ -74,3 +74,31 @@ def test_a_prerender_in_another_session_gives_way_too(tmp_path, monkeypatch):
     took = time.time() - t0
     lines = [json.loads(x) for x in r.text.splitlines() if x.strip()]
     assert lines[0]["url"] and took < 3.0, f"the call line waited {took:.1f} s behind another session's prerender"
+
+
+class SlowLip(FakeModels):
+    def lipsync(self, base, start_s, audio, out):
+        time.sleep(1.0)
+        return super().lipsync(base, start_s, audio, out)
+
+    def probe_batches(self):
+        time.sleep(5.0)                                 # a slow probe must not hold up a call either
+        return {"unet_and_decode": {"batch": 8}}
+
+
+def test_a_call_line_does_not_wait_for_the_warm_up_line(tmp_path, monkeypatch):
+    """Seen on Colab 3 Dec: the warm-up line (and its batch probe) held the render lock and a call line waited 105 s."""
+    monkeypatch.setattr(server, "BG_QUIET_S", 0.5)
+    flags.reset()
+    import server as srv
+    c = TestClient(create_app(SlowLip(), SessionStore(tmp_path / "s"), TOKEN, sentence_timeout=30.0))
+    sid, _ = ready(c)                                    # the warm-up starts now
+    time.sleep(0.2)
+    t0 = time.time()
+    r = c.post("/speak", json={"session_id": sid, "timeline": "as_is", "sentences": ["Hello there."], "request_id": "w-1"}, headers=AUTH)
+    took = time.time() - t0
+    lines = [json.loads(x) for x in r.text.splitlines() if x.strip()]
+    assert lines[0]["url"] and lines[0]["lipsync"] is True
+    assert took < 4.0, f"the call line waited {took:.1f} s for the warm-up"
+    h = c.get("/health", headers=AUTH).json()
+    assert h["warmup"]["state"] in ("pending", "done")   # it gave way (or had finished); it never failed the call

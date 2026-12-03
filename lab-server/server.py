@@ -783,13 +783,21 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
         key = clip_key(s.id, tl, WARMUP_TEXT)
         t0 = time.time()
         timer = timing.StageTimer()
+        # Fix 3 Dec: the warm-up held the render lock for minutes (line plus batch probe) and a call line waited 105 s with
+        # "no stage ran". Now it is a background render like the others: a call line stops it at its next stage.
+        ev = threading.Event()
+        with calls_lock:
+            bg_cancels.add(ev)
+        locked = True
         try:
             with timing.active(timer):
-                render_sentence(s, tl, WARMUP_TEXT, name="warmup")
+                render_sentence(s, tl, WARMUP_TEXT, "warmup", {"stage": "queued", "t": time.time(), "cancel": ev}, f"{s.id[:6]} warmup")
             secs = round(time.time() - t0, 2)
-            # Task 5: the batch sizes that fit this GPU, probed now that the line has shown the real tensor shapes.
+            s.render_lock.release(); locked = False          # the probe needs no session lock
+            # Task 5: the batch sizes that fit this GPU, probed now that the line has shown the real tensor shapes. Skipped when a
+            # call is on (the starting sizes stay; it runs after the next setup).
             batches = None
-            if hasattr(models, "probe_batches") and os.environ.get("LAB_BATCH_PROBE", "1") == "1":
+            if hasattr(models, "probe_batches") and os.environ.get("LAB_BATCH_PROBE", "0") == "1" and not call_busy(s):
                 try:
                     batches = gpu.submit(models.probe_batches).result()
                     print(f"[batch] {json.dumps(batches)}", flush=True)
@@ -799,14 +807,21 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
             with warm_lock:
                 warm.update(state="done", seconds=secs, error=None, batches=batches)
             print(f"[warmup] {s.id[:6]} one dummy line in {secs} s; substages {json.dumps(timer.snapshot()['sub'])}", flush=True)
+        except SpeakCancelled:
+            with warm_lock:
+                warm["state"] = "pending"                    # a call came first: warm up after the next setup instead
+            print(f"[warmup] {s.id[:6]} gave way to a call line after {time.time() - t0:.1f} s", flush=True)
         except Exception as e:      # noqa: BLE001 - a warm-up problem must never break a call
             traceback.print_exc()
             with warm_lock:
                 warm.update(state="failed", error=type(e).__name__)
             print(f"[warmup] {s.id[:6]} failed: {type(e).__name__}", flush=True)
         finally:
+            with calls_lock:
+                bg_cancels.discard(ev)
             s.cursor.update(cursor)
-            s.render_lock.release()
+            if locked:
+                s.render_lock.release()
             for p in s.root.glob("*"):
                 if p.name.startswith("warmup") or key in p.name:
                     p.unlink(missing_ok=True)

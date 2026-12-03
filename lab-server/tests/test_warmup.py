@@ -110,7 +110,7 @@ class Probing(Spy):
 
 
 def test_the_warm_up_probes_the_batch_sizes_once_and_reports_them(tmp_path, monkeypatch):
-    monkeypatch.delenv("LAB_BATCH_PROBE", raising=False)
+    monkeypatch.setenv("LAB_BATCH_PROBE", "1")
     models = Probing()
     with TestClient(make(tmp_path, models)) as c:
         sid, _ = ready(c)
@@ -122,7 +122,7 @@ def test_the_warm_up_probes_the_batch_sizes_once_and_reports_them(tmp_path, monk
 
 
 def test_a_failing_probe_leaves_the_starting_sizes_and_never_breaks_the_warm_up(tmp_path, monkeypatch):
-    monkeypatch.delenv("LAB_BATCH_PROBE", raising=False)
+    monkeypatch.setenv("LAB_BATCH_PROBE", "1")
     models = Probing(fail=True)
     with TestClient(make(tmp_path, models)) as c:
         ready(c)
