@@ -66,12 +66,17 @@ class LabClient(base: OkHttpClient, private val workerUrl: String = BuildConfig.
 
     fun healthy(): Boolean = configured && runCatching {
         http.newBuilder().callTimeout(12, TimeUnit.SECONDS).build().newCall(req("/health").get().build()).execute().use { r ->
-            if (!r.isSuccessful) return@use false
+            if (!r.isSuccessful) {
+                // Say why (fix 3 Dec): 401 = app token, 503 = LAB_URL/LAB_TOKEN missing in the Worker, 502 = Worker cannot reach the
+                // tunnel, 530 = Cloudflare cannot reach the tunnel, a lab 401 comes back as 401 with the lab's own body.
+                LabLog.i("call", "health: HTTP ${r.code} ${r.body?.string()?.take(120)?.replace(Regex("\\s+"), " ") ?: ""}")
+                return@use false
+            }
             val o = JsonParser.parseString(r.body?.string() ?: "{}").asJsonObject
             readFallback(o)
             o.get("ready")?.asBoolean == true
         }
-    }.getOrDefault(false)
+    }.onFailure { LabLog.i("call", "health: ${it.javaClass.simpleName} ${it.message?.take(120) ?: ""}") }.getOrDefault(false)
 
     /** Uploads with byte progress (0..1); returns the session id. */
     fun setup(u: LabUpload, onProgress: (Double) -> Unit): String {
