@@ -492,3 +492,10 @@ Today the opening is Gemini's reply to `CONNECTED`: a Gemini turn, then each sen
 - Tests: `tests/test_overlap.py` (5) plus the updated `test_timing` expectation. Lab suite 184 passed.
 - Before and after seconds: not measured. Cell 7d with a 2-sentence line: `FLAGS = {"overlap": False}`, `LABEL = "overlap_off"`, then `{"overlap": True}`, `LABEL = "overlap_on"`. Keep it on only if total line time drops 10 % or more; otherwise leave it off. `LAB_OVERLAP=1` turns it on at start.
 - Not verified: anything on a GPU (VRAM contention on a T4, whether the two lanes slow each other).
+
+### 3 Dec: lab-call-speed task 11a (Worker `/script` route for chip answers)
+- `worker/ghost_doctor/worker.js`: new body action `script` on the main POST route (same app token, same 16 KB limit). Input: `device`, `future` (A or B), `age`, `looks`, `title`, `habit`, `step`, `years_saved`, `question`, `summary` (cleaned by the existing `sanitizeSummary`). Output `{text}`: one or two spoken sentences, cut to 40 words and 220 characters.
+- Limits: only the four chip questions of the app are accepted (anything else is 400, so the route is no free chat); the system prompt is built in the Worker and the app cannot send one; 12 lines per device per hour (429), counted in the isolate's memory, so it is best effort and resets when Cloudflare restarts the isolate; Gemini failure is 502 and the app then keeps its on-device lines. Only error types are logged. Existing routes are unchanged.
+- Tests: `node worker/ghost_doctor/test_worker.mjs`: 31 passed (2 new: shape, prompt, bad question, bad device, bad future, no Gemini call on refusals; long answer cut, 502, rate limit 429, other device still 200).
+- To run: paste the whole `worker/ghost_doctor/worker.js` into the Cloudflare dashboard and deploy. Nothing calls `/script` yet (app side comes next).
+- Not verified: a live Gemini answer in the persona's voice and length (tests stub Gemini); the rate limit across isolates.
