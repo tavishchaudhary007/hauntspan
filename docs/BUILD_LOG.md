@@ -765,3 +765,8 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 
 ### 4 Dec: why the Modal call showed only "Lighting a candle..."
 - That screen is `Phase.LOADING`: the app is waiting for the Modal lab to answer at all (container start plus model load, up to 6 min, `MODAL_WAIT_MS`), or for its session to report. During a cold start the lab cannot report progress, so the screen has no bar. The progress bar appears once the lab answers and the setup or build runs.
+
+### 4 Dec: Modal idle window 2 min (user decision)
+- `lab_modal/app.py`: `scaledown_window` 600 -> 120. GPU, CPU, RAM, `min_containers=0` and `max_containers=1` unchanged. Reaches Modal on the next `modal deploy lab_modal/app.py`.
+- Idle cost per scale-down: about $0.24 -> $0.05.
+- Side effects (no code change made for them): the container, and every session, avatar, matte and voice in its memory, is gone 2 min after the last request. So: (1) a session made ready but not called within 2 min (the reveal screen, or later the background preparation and the ready capsule) needs a cold start and a reopen from the phone cache; (2) the warm-up ping when Future Self opens keeps the models loaded only 2 min; (3) a call has no keep-alive, so 2 min with no request during a call (a long silence) ends the container under it, and the call falls to the existing lost-session handling. To be checked on Modal after the deploy.
