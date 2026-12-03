@@ -64,3 +64,10 @@ is a sync step.
   keeps the phone's rule (steady after good sleep).
 - Always-on shows only the glowing age (WR-4.4).
 - Ghosts on the watch: later. For now the ghost count is text only.
+
+## WR-9: The nine rooms on the watch (added 3 Dec)
+- WR-9.1: Below the pumpkin page the watch app shows the nine rooms as a vertical list, one room per row, each row the full width of the screen. Order, names, values and years are the phone's room cards, already formatted by the phone (the watch computes nothing).
+- WR-9.2: A row shows the room name, the state in words (On target, Watch it, Costing years) in its colour, the metric name, the value with its unit, and the years (or "Calibrating").
+- WR-9.3: The summary carries the rooms as one optional text field. A phone app without it still works (no list). A malformed list rejects the whole summary. No raw health data and no history are sent.
+- WR-9.4: The pumpkin stays the first page with its bob and age-only flicker; rooms never flicker. Scroll by touch or the crown. Tap on the pumpkin or a room opens the phone's Home. The Tile, complication and watch face do not change.
+- WR-9.5: The same cache and the 2-day stale note apply.

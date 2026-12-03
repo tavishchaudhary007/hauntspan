@@ -13,3 +13,5 @@
 | 9 | WFF watch face: time, pumpkin slot, ambient outline | done |
 | 10 | Build, unit tests, BUILD_LOG, README | done |
 | 11 | Real watch over wireless ADB: demo on/off, phone near/away, always-on (needs the user) | open |
+
+- [x] WR-9. The nine rooms on the watch: `WatchRoom` and the optional `rooms` field in the shared summary, `WatchRooms.build` on the phone, `HouseViewModel.syncWatch`, `SummaryStore`, a scrolling `LazyColumn` with full-width `RoomRow`s in `MainActivity`, tests in `WatchTest`.
