@@ -80,7 +80,7 @@ class HouseViewModel @Inject constructor(
                     stageSignals = buildStageSignals(snapshots, goodWorkout, elevatedRhr),
                     snapshots = snapshots
                 )
-                syncWatch(result, _uiState.value.stageSignals)
+                syncWatch(result, _uiState.value.stageSignals, snapshots, configuredAge)
             }
         }
 
@@ -93,7 +93,7 @@ class HouseViewModel @Inject constructor(
     }
 
     /** Sync step for the watch (spec wear WR-2): the summary only, after each age or night update. */
-    private fun syncWatch(result: AgeResult, signals: StageSignals) {
+    private fun syncWatch(result: AgeResult, signals: StageSignals, snapshots: List<HealthSnapshot>, chronologicalAge: Double) {
         val r = result as? AgeResult.Computed ?: return
         viewModelScope.launch {
             val demo = runCatching { context.dataStore.data.map { it[DEMO_MODE_KEY] ?: false }.first() }.getOrDefault(false)
@@ -107,7 +107,8 @@ class HouseViewModel @Inject constructor(
                     ghostCount = signals.ghostReasons.size,
                     badNight = signals.badSleep,
                     demo = demo,
-                    updatedAtMs = System.currentTimeMillis()
+                    updatedAtMs = System.currentTimeMillis(),
+                    rooms = runCatching { com.watchage.wear.WatchRooms.build(snapshots, r, chronologicalAge) }.getOrDefault(emptyList())
                 )
             )
         }

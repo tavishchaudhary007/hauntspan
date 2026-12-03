@@ -12,6 +12,21 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import com.watchage.wear.shared.WatchRoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -117,8 +132,21 @@ private fun PumpkinScreen(onTap: () -> Unit) {
     val bobPx = with(LocalDensity.current) { BOB_DP.dp.toPx() }
     val lift = if (still) 0f else (sin(timeMs / BOB_PERIOD_MS * 2 * PI).toFloat() * 0.5f + 0.5f)
 
-    Box(
-        Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onTap),
+    val rooms = summary?.rooms.orEmpty()
+    val listState = rememberLazyListState()
+    val crown = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { runCatching { crown.requestFocus() } }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize().background(Color.Black)
+            .onRotaryScrollEvent { e -> scope.launch { listState.scrollBy(e.verticalScrollPixels) }; true }
+            .focusRequester(crown).focusable()
+    ) {
+      item {
+        Box(
+        Modifier.fillParentMaxSize().background(Color.Black).clickable(onClick = onTap),
         contentAlignment = Alignment.Center
     ) {
         val pumpkin = snap?.pumpkin
@@ -153,6 +181,38 @@ private fun PumpkinScreen(onTap: () -> Unit) {
                     Text(summary.ghostText(), color = Dim, fontSize = 11.sp)
                 }
             }
+        }
+    }
+      }
+      if (rooms.isNotEmpty()) {
+          item { Text("THE NINE ROOMS", color = Dim, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)) }
+          items(rooms) { RoomRow(it, onTap) }
+          item { Spacer(Modifier.height(36.dp)) }
+      }
+    }
+}
+
+private val GoodColor = Color(0xFF6FCF97)
+private val OkayColor = Color(0xFFF2C94C)
+private val BadColor = Color(0xFFEB5757)
+
+/** One room, the full width of the screen: room and state on top, metric, value and years below. Colour is never alone: the state has words. */
+@Composable
+private fun RoomRow(r: WatchRoom, onTap: () -> Unit) {
+    val (color, label) = when (r.state) { 0 -> GoodColor to "On target"; 2 -> BadColor to "Costing years"; else -> OkayColor to "Watch it" }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 3.dp)
+            .background(Color(0xFF14101C), RoundedCornerShape(12.dp)).clickable(onClick = onTap).padding(horizontal = 12.dp, vertical = 7.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(r.room.uppercase(), color = Dim, fontSize = 9.sp, maxLines = 1)
+            Text(label, color = color, fontSize = 9.sp, maxLines = 1)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(r.name, color = Color.White, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(r.value, color = Color.White, fontSize = 12.sp, maxLines = 1)
+            Spacer(Modifier.width(8.dp))
+            Text(r.change, color = color, fontSize = 12.sp, maxLines = 1)
         }
     }
 }

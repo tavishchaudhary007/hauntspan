@@ -1,5 +1,6 @@
 package com.watchage.wear
 
+import com.watchage.wear.shared.WatchRoom
 import com.watchage.wear.shared.WatchSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +41,35 @@ class WatchTest {
     fun `same summary ignores only the time`() {
         assertTrue(s.sameAs(s.copy(updatedAtMs = 5)))
         assertFalse(s.sameAs(s.copy(age = 44)))
+    }
+
+    private val rooms = (1..9).map { WatchRoom("Room $it", "Metric $it", "$it h", "+0.$it yr", it % 3) }
+
+    @Test
+    fun `the nine rooms survive the round trip and a summary without rooms still reads`() {
+        val withRooms = s.copy(rooms = rooms)
+        assertEquals(withRooms, WatchSummary.fromMap(withRooms.toMap()))
+        assertEquals(9, WatchSummary.fromMap(withRooms.toMap())!!.rooms.size)
+        assertFalse(s.toMap().containsKey(WatchSummary.KEY_ROOMS))           // an old phone app sends none
+        assertEquals(emptyList<WatchRoom>(), WatchSummary.fromMap(s.toMap())!!.rooms)
+    }
+
+    @Test
+    fun `a broken room list rejects the whole summary and text cannot break the format`() {
+        val m = s.copy(rooms = rooms).toMap()
+        assertNull(WatchSummary.fromMap(m + (WatchSummary.KEY_ROOMS to "only\tthree\tfields")))
+        assertNull(WatchSummary.fromMap(m + (WatchSummary.KEY_ROOMS to "a\tb\tc\td\t7")))          // state out of range
+        assertNull(WatchSummary.fromMap(m + (WatchSummary.KEY_ROOMS to 5)))                         // wrong type
+        val tricky = WatchRoom("Bed\tChamber", "Sleep\nnow", "7 h", "+0.1 yr", 0)
+        val back = WatchRoom.decode(WatchRoom.encode(listOf(tricky)))
+        assertEquals(listOf(WatchRoom("Bed Chamber", "Sleep now", "7 h", "+0.1 yr", 0)), back)
+        assertEquals(9, WatchRoom.decode(WatchRoom.encode(rooms + rooms)).size)                      // never more than nine
+    }
+
+    @Test
+    fun `a new room list counts as a change for the phone's send rule`() {
+        assertFalse(s.sameAs(s.copy(rooms = rooms)))
+        assertTrue(s.copy(rooms = rooms).sameAs(s.copy(rooms = rooms, updatedAtMs = 9)))
     }
 
     @Test

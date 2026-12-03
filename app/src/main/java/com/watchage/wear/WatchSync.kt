@@ -79,6 +79,7 @@ object WatchSync {
                         is Long -> dataMap.putLong(k, v)
                         is Double -> dataMap.putDouble(k, v)
                         is Boolean -> dataMap.putBoolean(k, v)
+                        is String -> dataMap.putString(k, v)
                     }
                 }
                 dataMap.putAsset(WatchSummary.ASSET_PUMPKIN, Asset.createFromBytes(png(pumpkin)))

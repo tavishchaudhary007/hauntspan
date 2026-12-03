@@ -36,8 +36,10 @@ object SummaryStore {
                 is Long -> p.putLong(k, v)
                 is Double -> p.putString(k, v.toString())
                 is Boolean -> p.putBoolean(k, v)
+                is String -> p.putString(k, v)
             }
         }
+        if (summary.rooms.isEmpty()) p.remove(WatchSummary.KEY_ROOMS)
         p.apply()
         pumpkinPng?.let { File(context.filesDir, FILE_PUMPKIN).writeBytes(it) }
         ambientPng?.let { File(context.filesDir, FILE_AMBIENT).writeBytes(it) }
@@ -56,7 +58,7 @@ object SummaryStore {
                 WatchSummary.KEY_BAD_NIGHT to p.getBoolean(WatchSummary.KEY_BAD_NIGHT, false),
                 WatchSummary.KEY_DEMO to p.getBoolean(WatchSummary.KEY_DEMO, false),
                 WatchSummary.KEY_UPDATED_AT to p.getLong(WatchSummary.KEY_UPDATED_AT, 0L)
-            )
+            ) + (p.getString(WatchSummary.KEY_ROOMS, null)?.let { mapOf(WatchSummary.KEY_ROOMS to it) } ?: emptyMap())
         )
         fun bmp(name: String) = File(context.filesDir, name).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
         return Snapshot(summary, bmp(FILE_PUMPKIN), bmp(FILE_AMBIENT))
