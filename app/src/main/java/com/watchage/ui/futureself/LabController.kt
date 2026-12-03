@@ -400,6 +400,9 @@ class LabController(
     private fun idle(tl: Timeline) = Clip.Idle(cache.file("idle_${tl.id}").path)
     private fun fillers(tl: Timeline) = LabConstants.FILLERS.map { Clip.Filler(cache.file("${it}_${tl.id}").path) }.filter { File(it.url).isFile }
 
+    /** Task 11: the silent thinking clips the lab rendered for this future (saved as think_<n>_<future> like the fillers). */
+    private fun thinks(tl: Timeline) = (0 until 3).map { Clip.Think(cache.file("think_${it}_${tl.id}").path) }.filter { File(it.url).isFile }
+
     /** Starts the realistic call on the main thread. */
     /** The person's box from the idle loop's matte, as shares (0..1) of the picture (FSV2-11.4). */
     /** Compose state, so the call re-fits the person once the box is known (RC-2.2). */
@@ -465,7 +468,7 @@ class LabController(
             captions.clear()
             ready.firstOrNull()?.let { t -> scope.launch(Dispatchers.IO) { personBox = matteBox(cache.file("idle_${t.id}")) } }
             for (t in ready) {
-                val plan = PlaybackPlanner(idle(t), fillers(t))
+                val plan = PlaybackPlanner(idle(t), fillers(t), thinks(t))
                 planners[t] = plan
                 players[t] = LabPlayer(context, plan).also { it.player.volume = if (t == start) 1f else 0f; watch(it) }
             }
@@ -562,7 +565,7 @@ class LabController(
 
     /** The player says what it shows: anything but the idle loop has sound (filler, answer). */
     private fun watch(p: LabPlayer) {
-        p.onClip = { c -> if (p === player) { echo.playback(c !is Clip.Idle, SystemClock.elapsedRealtime()); if (c is Clip.Filler) LabLog.i("player", "filler (${planner?.fillersSinceAnswer ?: 0} of ${PlaybackPlanner.MAX_FILLERS})") else if (c is Clip.Answer) LabLog.i("player", "answer clip ${c.index} playing") } }
+        p.onClip = { c -> if (p === player) { echo.playback(c !is Clip.Idle && c !is Clip.Think, SystemClock.elapsedRealtime()); if (c is Clip.Filler) LabLog.i("player", "filler (${planner?.fillersSinceAnswer ?: 0} of ${PlaybackPlanner.MAX_FILLERS})") else if (c is Clip.Answer) LabLog.i("player", "answer clip ${c.index} playing") } }
     }
 
     /** User voice edges: barge-in while answering; after a short quiet, the filler starts at once. */

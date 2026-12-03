@@ -126,7 +126,7 @@ class LabPlayer(context: Context, private val planner: PlaybackPlanner) {
     /** A new answer was queued: append it, or cut to it when we were idling. */
     fun queued() {
         val cur = planner.current
-        if (player.repeatMode == Player.REPEAT_MODE_ONE && cur !is Clip.Idle) { show(cur); return }
+        if ((player.repeatMode == Player.REPEAT_MODE_ONE || planner.isThink(player.currentMediaItem?.mediaId)) && cur !is Clip.Idle && cur !is Clip.Think) { show(cur); return }
         val have = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
         planner.upcoming.filter { it.url !in have }.forEach { player.addMediaItem(item(it)) }
     }

@@ -84,6 +84,8 @@ sealed interface Clip {
     val url: String
     data class Idle(override val url: String) : Clip
     data class Filler(override val url: String) : Clip
+    /** Task 11: a silent "thinking" clip (face and idle only), played after the fillers while the answer is still being made. */
+    data class Think(override val url: String) : Clip
     data class Answer(val index: Int, override val url: String) : Clip
 }
 
@@ -92,11 +94,13 @@ sealed interface Clip {
  * listening; the moment the user stops speaking a filler plays; each answer clip queues in sentence
  * order as it arrives (gapless); when the answer is complete and played, back to idle.
  */
-class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Clip.Filler>) {
+class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Clip.Filler>, private var thinks: List<Clip.Think> = emptyList()) {
     private val queue = ArrayDeque<Clip>()
     private val arrived = sortedMapOf<Int, Clip.Answer>()
     private var nextIndex = 0
     private var fillerTurn = 0
+    private var thinkTurn = 0
+    private var thinksThisTurn = 0
     private var answering = false
     private var answerDone = false
     var current: Clip = idle
@@ -106,7 +110,10 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
     val upcoming: List<Clip> get() = queue.toList()
 
     /** A new timeline: its idle loop and fillers. */
-    fun setIdle(clip: Clip.Idle, newFillers: List<Clip.Filler> = fillers) { idle = clip; fillers = newFillers; if (current is Clip.Idle) current = clip }
+    fun setIdle(clip: Clip.Idle, newFillers: List<Clip.Filler> = fillers, newThinks: List<Clip.Think> = thinks) { idle = clip; fillers = newFillers; thinks = newThinks; if (current is Clip.Idle) current = clip }
+
+    /** True when [url] is one of this future's thinking clips (the player cuts away from it as soon as an answer is ready). */
+    fun isThink(url: String?): Boolean = url != null && thinks.any { it.url == url }
 
     val isAnswering: Boolean get() = answering
 
@@ -117,7 +124,7 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
      *  [MAX_FILLERS] fillers play until an answer clip plays (spec lab-call-stuck-filler LS-5: never a filler loop). */
     fun userStopped(): Clip? {
         if (answering) return null
-        answering = true; answerDone = false; nextIndex = 0; arrived.clear(); queue.clear()
+        answering = true; answerDone = false; nextIndex = 0; arrived.clear(); queue.clear(); thinksThisTurn = 0
         return nextFiller()
     }
 
@@ -136,12 +143,21 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
         return f
     }
 
+    /** Task 11: after the fillers (never instead of them, and the filler limit stays) up to [MAX_THINKS] silent clips per turn. */
+    private fun nextThink(): Clip? {
+        if (thinksThisTurn >= MAX_THINKS) return null
+        val t = thinks.getOrNull(thinkTurn++ % thinks.size.coerceAtLeast(1)) ?: return null
+        thinksThisTurn++
+        current = t
+        return t
+    }
+
     /** An answer clip arrived; queued only in sentence order. */
     fun answer(index: Int, url: String) {
         if (!answering) return
         arrived[index] = Clip.Answer(index, url)
         while (arrived.containsKey(nextIndex)) { queue.addLast(arrived.remove(nextIndex)!!); nextIndex++ }
-        if (current is Clip.Idle) advance()
+        if (current is Clip.Idle || current is Clip.Think) advance()
     }
 
     /** No more sentences for this turn. */
@@ -170,13 +186,14 @@ class PlaybackPlanner(private var idle: Clip.Idle, private var fillers: List<Cli
             if (answerDone) answering = false
             // Still waiting after the first filler: one more (LS-5), then the idle loop. Never a third.
             if (answering && was is Clip.Filler) nextFiller()?.let { return it }
+            if (answering && !answerDone && (was is Clip.Filler || was is Clip.Think)) nextThink()?.let { return it }
             idle
         }
         if (current is Clip.Answer) fillersSinceAnswer = 0
         return current
     }
 
-    companion object { const val MAX_FILLERS = 2 }
+    companion object { const val MAX_FILLERS = 2; const val MAX_THINKS = 3 }
 }
 
 /** When a turn is answered by candlelight instead of the lab (FR-C.6). */
