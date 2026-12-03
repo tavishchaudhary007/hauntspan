@@ -22,6 +22,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.lifecycleScope
 import com.watchage.data.HealthRepository
 import com.watchage.data.health.PermissionManager
+import com.watchage.futureself.lab.prepare.AppPresence
+import com.watchage.futureself.lab.prepare.PendingRoute
+import com.watchage.futureself.lab.prepare.PreparePhase
+import com.watchage.futureself.lab.prepare.PrepareState
+import com.watchage.futureself.lab.prepare.PrepareStore
 import com.watchage.ui.AppControls
 import com.watchage.ui.theme.AmberAccent
 import com.watchage.ui.theme.HauntedBlack
@@ -76,6 +81,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // The ready capsule (spec future-self-background-preparation BP-25) floats above every screen in its own layer.
+                Box(Modifier.fillMaxSize()) {
                 WatchAgeNavGraph(
                     controls = AppControls(
                         isDemoMode = isDemoMode,
@@ -104,7 +111,29 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 )
+                com.watchage.ui.futureself.ReadyCapsuleHost()
+                }
+            }
+        }
+        handle(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handle(intent)
+    }
+
+    /** A notification tap opens Future Self (the candle while it runs, the reveal when ready). Debug builds: a way to show the capsule. */
+    private fun handle(i: android.content.Intent?) {
+        i?.getStringExtra(PendingRoute.EXTRA)?.let { PendingRoute.route.value = it }
+        if (BuildConfig.DEBUG && i?.getBooleanExtra("com.watchage.DEBUG_CAPSULE", false) == true) lifecycleScope.launch {
+            PrepareStore.update(this@MainActivity) {
+                PrepareState(jobId = "debug", phase = PreparePhase.READY, sessionId = "debug", readyAt = System.currentTimeMillis(), startedAt = System.currentTimeMillis())
             }
         }
     }
+
+    // BP-23: the announce rule needs to know whether the app is in the foreground.
+    override fun onStart() { super.onStart(); AppPresence.update { it.copy(foreground = true) } }
+    override fun onStop() { AppPresence.update { it.copy(foreground = false) }; super.onStop() }
 }

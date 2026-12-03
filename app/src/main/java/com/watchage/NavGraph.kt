@@ -75,6 +75,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
 import com.watchage.ui.breakdown.MetricDetailScreen
 import com.watchage.ui.chat.GhostChatScreen
 import com.watchage.ui.house.HouseScreen
@@ -101,6 +102,12 @@ private const val PORTRAIT_SETUP_ROUTE = "portrait_setup"
 fun WatchAgeNavGraph(controls: AppControls) {
     val navController = rememberNavController()
     val hazeState = remember { HazeState() }
+    // A notification tap or the ready capsule opens Future Self (spec future-self-background-preparation).
+    LaunchedEffect(Unit) {
+        com.watchage.futureself.lab.prepare.PendingRoute.route.collect { r ->
+            if (r != null) { navController.navigate(r) { launchSingleTop = true }; com.watchage.futureself.lab.prepare.PendingRoute.route.value = null }
+        }
+    }
 
     val blur = rememberGlassBlurEnabled()
     val bottomPadding = glassBarPadding()
