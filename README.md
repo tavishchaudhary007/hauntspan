@@ -2,7 +2,7 @@
 
 **Meet the ghost of your future self.**
 
-- **Demo video:** [YouTube demo link]
+ - **Demo video:** https://youtu.be/bhbZAdUFZU8
 - **Download:** [Hauntspan for Kiroween 2026](https://github.com/tavishchaudhary007/hauntspan/releases/tag/v1.0-kiroween): phone, Wear OS and watch face APKs. Demo Mode works without a watch.
 
 <p>
