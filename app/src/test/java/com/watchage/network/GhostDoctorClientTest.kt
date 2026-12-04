@@ -51,4 +51,15 @@ class GhostDoctorClientTest {
         assertTrue(narration.contains("14 of 21"))
         assertTrue(narration.contains("Ghost Doctor", ignoreCase = true))
     }
+
+    @Test
+    fun `502 tries become one short log note and bad bodies give nothing`() {
+        val client = GhostDoctorClient(OkHttpClient())
+        val body = """{"error":"ghost unavailable","tries":[{"model":"primary","ms":120,"error":"429"},""" +
+            """{"model":"fallback","ms":25000,"error":"timeout"}]}"""
+        org.junit.Assert.assertEquals(" [primary 0.1s 429 | fallback 25.0s timeout]", client.triesNote(body))
+        org.junit.Assert.assertEquals("", client.triesNote("""{"error":"ghost unavailable"}"""))
+        org.junit.Assert.assertEquals("", client.triesNote("not json"))
+        org.junit.Assert.assertEquals("", client.triesNote(null))
+    }
 }

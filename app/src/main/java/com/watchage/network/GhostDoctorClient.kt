@@ -86,12 +86,13 @@ class GhostDoctorClient @Inject constructor(
         token: String = BuildConfig.GHOST_DOCTOR_TOKEN.trim()
     ): String {
         if (!isUsable(url)) return chatFallback(result)
+        val t0 = System.currentTimeMillis()
         return try {
             val body = gson.toJson(buildGhostChatRequest(question, history, result)).toRequestBody(json)
             val request = Request.Builder().url(url).header(TOKEN_HEADER, token).post(body).build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    logW("Ghost chat returned HTTP ${response.code}")
+                    logW("Ghost chat returned HTTP ${response.code} after ${elapsed(t0)}${triesNote(response.body?.string())}")
                     return chatLostSignal(result)
                 }
                 val text = response.body?.string() ?: return chatLostSignal(result)
@@ -99,7 +100,7 @@ class GhostDoctorClient @Inject constructor(
                     ?: chatLostSignal(result)
             }
         } catch (e: Exception) {
-            logW("Ghost chat call failed: ${e.message}", e)
+            logW("Ghost chat call failed after ${elapsed(t0)}: ${e.javaClass.simpleName}", e)
             chatLostSignal(result)
         }
     }
@@ -130,21 +131,37 @@ class GhostDoctorClient @Inject constructor(
                 add("functionCallingConfig", com.google.gson.JsonObject().apply { addProperty("mode", mode) })
             })
         }
+        val t0 = System.currentTimeMillis()
         return try {
             val request = Request.Builder().url(url).header(TOKEN_HEADER, token).post(body.toString().toRequestBody(json)).build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    logW("Ghost tools returned HTTP ${response.code}")
+                    logW("Ghost tools returned HTTP ${response.code} after ${elapsed(t0)}${triesNote(response.body?.string())}")
                     return null
                 }
                 val text = response.body?.string() ?: return null
+                logD("Ghost tools answered in ${elapsed(t0)} (mode $mode)")
                 com.google.gson.JsonParser.parseString(text).asJsonObject.getAsJsonObject("content")
             }
         } catch (e: Exception) {
-            logW("Ghost tools call failed: ${e.javaClass.simpleName}")
+            logW("Ghost tools call failed after ${elapsed(t0)}: ${e.javaClass.simpleName}")
             null
         }
     }
+
+    private fun elapsed(t0: Long): String = "%.1f s".format((System.currentTimeMillis() - t0) / 1000.0)
+
+    /**
+     * The Worker's 502 `tries` list (model, ms, error kind) as one short log note, e.g.
+     * " [primary 0.1s 429 | fallback 25.0s timeout]". Only those three fields are read: no text, no key.
+     */
+    internal fun triesNote(body: String?): String = try {
+        val tries = com.google.gson.JsonParser.parseString(body ?: "").asJsonObject.getAsJsonArray("tries")
+        if (tries == null || tries.size() == 0) "" else tries.joinToString(" | ", " [", "]") {
+            val t = it.asJsonObject
+            "${t.get("model")?.asString} ${"%.1f".format((t.get("ms")?.asLong ?: 0L) / 1000.0)}s ${t.get("error")?.asString}"
+        }
+    } catch (_: Exception) { "" }
 
     /**
      * A single-use Gemini Live ephemeral token from the Worker (spec future-self-call FS-5.1), or null.

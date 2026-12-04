@@ -857,3 +857,8 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 - `worker/ghost_doctor/worker.js`: the chat and tools 502 bodies now carry `tries` (model primary/fallback, ms, error kind
   such as timeout, 429, 404). No text, no key. The app ignores the field. `test_worker.mjs`: 33 of 33 pass.
   Not deployed: the user pastes worker.js into the Cloudflare dashboard.
+- 17:0x: the user put a new Gemini key in the Worker secret `GEMINI_API_KEY`. The old key's main model gave 429 (out of quota)
+  and the fallback 503 or a 25 s timeout. With the new key 12 of 12 Worker requests answered in 0.7 to 2.8 s (measured).
+  A phone question at 16:57:40 still took 37.5 s: the first tools call worked, the next one was a 502.
+- `GhostDoctorClient`: tools and chat failures now log the time taken and the Worker's `tries` note (model, seconds, error
+  kind only); a tools success logs its time. `GhostDoctorClientTest` 3 pass. Installed; not yet seen on a failure.
