@@ -1,4 +1,4 @@
-# Hauntspan
+﻿# Hauntspan
 
 **Meet the ghost of your future self.**
 
@@ -9,7 +9,6 @@
   <img src="docs/screenshots/home.png" alt="Home: the age on a carved pumpkin" width="200">
   <img src="docs/screenshots/room.png" alt="A habit room" width="200">
   <img src="docs/screenshots/ghost-doctor.png" alt="Ghost Doctor chat" width="200">
-  <img src="docs/screenshots/future-self-call.png" alt="Future Self video call" width="200">
 </p>
 
 ## Features
