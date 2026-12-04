@@ -133,7 +133,11 @@ const tests = {
   },
   async "chat failure is 502 so the app shows its template"() {
     geminiReply = () => { throw new Error("network"); };
-    assert.deepEqual(await call(req(CHAT)), { status: 502, body: { error: "ghost unavailable" } });
+    const r = await call(req(CHAT));
+    assert.equal(r.status, 502);
+    assert.equal(r.body.error, "ghost unavailable");
+    // Each failed model try says only which model, how long and the error kind.
+    assert.ok(r.body.tries.length >= 1 && r.body.tries.every((t) => Object.keys(t).join() === "model,ms,error"));
   },
   async "location error is logged as location_not_supported"() {
     logs.length = 0;
@@ -168,7 +172,9 @@ const tests = {
     geminiReply = () => { throw new Error("network"); };
     logs.length = 0;
     const r = await call(req(TOOLS));
-    assert.deepEqual(r, { status: 502, body: { error: "ghost unavailable" } });
+    assert.equal(r.status, 502);
+    assert.equal(r.body.error, "ghost unavailable");
+    assert.ok(r.body.tries.length >= 1 && r.body.tries.every((t) => Object.keys(t).join() === "model,ms,error"));
     const all = logs.join("\n");
     assert.ok(all.includes("\"route\":\"tools\""));
     assert.ok(!all.includes("slept") && !all.includes("sleep_duration") && !all.includes("34.6") && !all.includes("fake-key"));

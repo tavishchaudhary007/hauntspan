@@ -130,6 +130,13 @@ function json(status, payload) {
 }
 
 /** Errors only: the route and the error type. Never bodies, questions, replies or keys. */
+/** One failed model try for a 502 body: which model, how long, and the error kind. No text, no key. */
+function tryNote(url, t0, err) {
+  const model = url === GEMINI_URL ? "primary" : "fallback";
+  const kind = err ? (err.name === "AbortError" ? "timeout" : (err.code || err.name || "error")) : "empty";
+  return { model, ms: Date.now() - t0, error: String(kind) };
+}
+
 function logError(route, err) {
   const kind = err && err.name ? err.name : String(err);
   console.error(JSON.stringify({ level: "error", route, error: kind, detail: err && err.code ? err.code : undefined }));
@@ -348,9 +355,11 @@ async function handleChat(body, apiKey) {
 
   const started = Date.now();
   const urls = [GEMINI_URL, FALLBACK_MODEL_URL];
+  const tries = [];
   for (const url of urls) {
     const remaining = TOTAL_BUDGET_S - (Date.now() - started) / 1000;
-    if (remaining < MIN_FALLBACK_S && url !== urls[0]) break;
+    if (remaining < MIN_FALLBACK_S && url !== urls[0]) { tries.push({ model: "fallback", ms: 0, error: "no_time_left" }); break; }
+    const t0 = Date.now();
     try {
       let message = await callGemini(url, apiKey, request, Math.min(GEMINI_TIMEOUT_MS, Math.max(remaining, 1) * 1000));
       message = (message || "").trim();
@@ -358,12 +367,14 @@ async function handleChat(body, apiKey) {
         if (message.length > MAX_CHAT_REPLY_CHARS) message = message.slice(0, MAX_CHAT_REPLY_CHARS).trimEnd() + "...";
         return json(200, { message });
       }
+      tries.push(tryNote(url, t0, null));
     } catch (e) {
       logError("chat", e);
+      tries.push(tryNote(url, t0, e));
     }
   }
   // The app shows its own template reply on a non-200 answer.
-  return json(502, { error: "ghost unavailable" });
+  return json(502, { error: "ghost unavailable", tries });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -526,18 +537,22 @@ async function handleTools(body, apiKey) {
 
   const started = Date.now();
   const urls = [GEMINI_URL, FALLBACK_MODEL_URL];
+  const tries = [];
   for (const url of urls) {
     const remaining = TOTAL_BUDGET_S - (Date.now() - started) / 1000;
-    if (remaining < MIN_FALLBACK_S && url !== urls[0]) break;
+    if (remaining < MIN_FALLBACK_S && url !== urls[0]) { tries.push({ model: "fallback", ms: 0, error: "no_time_left" }); break; }
+    const t0 = Date.now();
     try {
       const data = await callGeminiRaw(url, apiKey, request, Math.min(GEMINI_TIMEOUT_MS, Math.max(remaining, 1) * 1000));
       const content = data && data.candidates && data.candidates[0] && data.candidates[0].content;
       if (content && Array.isArray(content.parts) && content.parts.length > 0) return json(200, { content });
+      tries.push(tryNote(url, t0, null));
     } catch (e) {
       logError("tools", e);
+      tries.push(tryNote(url, t0, e));
     }
   }
-  return json(502, { error: "ghost unavailable" });
+  return json(502, { error: "ghost unavailable", tries });
 }
 
 // ---------------------------------------------------------------------------------------------

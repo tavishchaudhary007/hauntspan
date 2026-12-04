@@ -845,3 +845,15 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
   `/health` now has `memory` (RAM and VRAM free, numbers only) and `gpu_queue`.
 - Tests: `tests/test_timings_report.py` 3 pass; with `test_no_answer.py` and `test_prep_cancel.py` 17 pass.
 - Not deployed, not run on Modal. Measured nothing yet; the maximum wait behind a running stage comes from `gpu_wait.wait_max` on calls.
+
+## 4 Dec 2026: Ghost Doctor age and slow or failed replies
+- Cause of "age 34.5" (confirmed on the phone): demo mode is on. The demo records carry chronological age 35, while the
+  setting is 19. The pumpkin uses the setting (demo data at 19 gives 23, likely 21 to 25); Ghost Doctor took the newest
+  record's age (35), which gave 34.5 (32.5 to 37.0) in its lost-signal reply.
+- Fix: `GhostChatViewModel.answer` now uses the same real age as the pumpkin (`CHRONOLOGICAL_AGE_KEY`), and the newest
+  record only when no age is set. Prompts, rules, tools and chat behaviour unchanged. Installed; not yet seen in a reply.
+- Measured the live Worker 16:3x (4 tools, 2 chat requests): all 6 were 502 "ghost unavailable", in 5.6 to 28.8 s.
+  So both Gemini models are failing right now, not only slow. The model order cannot be chosen from timings yet.
+- `worker/ghost_doctor/worker.js`: the chat and tools 502 bodies now carry `tries` (model primary/fallback, ms, error kind
+  such as timeout, 429, 404). No text, no key. The app ignores the field. `test_worker.mjs`: 33 of 33 pass.
+  Not deployed: the user pastes worker.js into the Cloudflare dashboard.

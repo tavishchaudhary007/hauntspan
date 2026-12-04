@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.watchage.CHRONOLOGICAL_AGE_KEY
 import com.watchage.DEMO_MODE_KEY
 import com.watchage.Evidence
 import com.watchage.core.memory.Adherence
@@ -231,7 +232,10 @@ class GhostChatViewModel @Inject constructor(
 
     private suspend fun answer(question: String, history: List<ChatTurn>, visit: VisitEntity, firstOfVisit: Boolean): ChatMessage {
         val snapshots = repository.observeAll().first()
-        val chronAge = snapshots.maxByOrNull { it.date }?.chronologicalAge
+        // Same real age the pumpkin uses (the setting), not the age frozen on the newest record.
+        val configuredAge = runCatching { context.dataStore.data.first()[CHRONOLOGICAL_AGE_KEY] }.getOrNull()
+        val chronAge = configuredAge
+            ?: snapshots.maxByOrNull { it.date }?.chronologicalAge
             ?: return ghost(client.chatCalibrating(0))
         val ctx = ToolContext(snapshots, chronAge, LocalDate.now(), lastNight = { lastNight() })
         val result = ctx.result
