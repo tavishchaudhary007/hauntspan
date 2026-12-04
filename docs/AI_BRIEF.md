@@ -8,7 +8,7 @@ Hauntspan is an Android app (Kotlin, Jetpack Compose) built for Kiroween 2026. I
 through Samsung Health on the phone and turns it into an "equivalent age" (how old the body acts). The look is a
 haunted house: carved pumpkins, ghosts, a ghost doctor. It is not medical advice.
 
-- Repo: `C:\Users\Raj Kumar\Desktop\watch` (Windows, PowerShell). Work branch: `future-self-v2-requiem-memory`.
+- Repo: `<repo root>` (Windows, PowerShell). Work branch: `future-self-v2-requiem-memory`.
 - Android: minSdk 29, Java 17, Room cache, WorkManager sync. Samsung Health Data SDK 1.1.0 (read only, in `app/libs`).
 - The method follows `docs/SPEC.pdf` (Section 8 overrides earlier sections). Nine habits are compared with health
   targets; each adds or removes years; the result is a median and a range from a Monte Carlo run. All numbers and
@@ -98,7 +98,7 @@ haunted house: carved pumpkins, ghosts, a ghost doctor. It is not medical advice
 ## 6. Build, test, install
 
 ```
-cd "C:\Users\Raj Kumar\Desktop\watch"
+cd "<repo root>"
 .\gradlew.bat :app:assembleDebug -q
 .\gradlew.bat :app:testDebugUnitTest --tests "*SomeTest" -q     # targeted; results in app\build\test-results\testDebugUnitTest\*.xml
 adb install -r app\build\outputs\apk\debug\app-debug.apk         # adb from sdk.dir in local.properties, platform-tools

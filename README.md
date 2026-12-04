@@ -1,5 +1,46 @@
 # Hauntspan
 
+**Meet the ghost of your future self.**
+
+- **Demo video:** [YouTube demo link]
+- **Download:** [Hauntspan for Kiroween 2026](https://github.com/tavishchaudhary007/hauntspan/releases/tag/v1.0-kiroween): phone, Wear OS and watch face APKs. Demo Mode works without a watch.
+
+<p>
+  <img src="docs/screenshots/home.png" alt="Home: the age on a carved pumpkin" width="200">
+  <img src="docs/screenshots/room.png" alt="A habit room" width="200">
+  <img src="docs/screenshots/ghost-doctor.png" alt="Ghost Doctor chat" width="200">
+  <img src="docs/screenshots/future-self-call.png" alt="Future Self video call" width="200">
+</p>
+
+## Features
+
+- **Equivalent Age:** nine habits from your watch become one age, with a likely range and a pace of ageing.
+- **The nine rooms:** each habit is a room of the haunted house, showing how many years it adds or takes away.
+- **Dorian Gray Portrait:** a portrait of you that rots or heals with your age.
+- **Ghost Doctor:** a chat that answers from your own numbers, using tools that run on the phone. It never diagnoses.
+- **Frankenstein Anatomy:** the Stitched Monster on Trends. Tap a body part to see the habit behind it.
+- **Heart in a Jar:** measure your pulse with the phone's camera, no watch needed.
+- **Heartbeat Requiem:** 90 seconds of music made from the heart rate of your latest recorded night.
+- **AR Ghosts:** point the camera at your bed and a ghost rises for each restless night.
+- **Future Self call:** a video call with yourself at an older age, in two futures: keep your habits or change them.
+- **Wear OS:** a watch app, a Tile, a complication and a watch face, all showing the pumpkin age.
+
+**Health data:** read from the Samsung Health Data SDK, with Health Connect as a second source.
+
+## Built with Kiro
+
+- `.kiro/specs/`: 40 specs. Each feature started as requirements, a design and tasks.
+- `.kiro/steering/`: 5 files for the product, tech rules, layout and two safety contracts (Ghost Doctor, Future Self).
+- `.kiro/hooks/on-save.json`: runs the module's Kotlin unit tests whenever Kiro saves a Kotlin file.
+- `.kiro/agents/`: two read-only review agents. Details in [KIRO_USAGE.md](KIRO_USAGE.md).
+
+Two examples from `docs/BUILD_LOG.md`:
+
+- **Lab call phone cache:** the `lab-call-phone-cache` spec set the rules first: reuse an item only if its model version and hash match, cap the cache at 400 MB, and wipe it on delete. The code followed in seven tasks.
+- **Call startup:** the `lab-call-startup-latency` spec required measuring before fixing. The phone log showed the Gemini socket took 33 to 63 s, waiting on broken IPv6. After the IPv4-first fix it opened in 0.52 s and 0.21 s on the phone.
+
+## About
+
 An Android app that reads Galaxy Watch health data through Samsung Health on the phone and turns it into an equivalent age. The age is shown as a haunted house with a ghost doctor.
 
 Built for Kiroween 2026 (Frankenstein category). The method follows `docs/SPEC.pdf` (Section 8 overrides earlier sections). Specs, steering and hooks are in `.kiro/`.
