@@ -108,7 +108,7 @@ def download_weights() -> None:
     gpu="L4",
     volumes={WEIGHTS: volume},
     secrets=[secret],
-    scaledown_window=600,          # stays warm 10 min after the last request
+    scaledown_window=120,          # stays warm 2 min after the last request
     min_containers=0,
     # One container: the lab keeps each session's face, voice and clips in that container's memory and /tmp, so a second
     # container would not know the session (a /speak landing there would 404). See the spec, MODAL-1.4.
