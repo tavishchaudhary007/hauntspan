@@ -180,5 +180,6 @@ dependencies {
     // Unit tests
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
+    testImplementation(libs.kotest.property)
     testImplementation(libs.kotlinx.coroutines.test)
 }

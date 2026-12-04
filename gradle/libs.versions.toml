@@ -16,6 +16,7 @@ lifecycle = "2.8.0"
 activity-compose = "1.9.0"
 junit = "4.13.2"
 mockk = "1.13.11"
+kotest = "5.9.1"
 coroutines-test = "1.8.0"
 play-services-wearable = "18.2.0"
 mlkit-segmentation-selfie = "16.0.0-beta6"
@@ -67,6 +68,8 @@ benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version = "1.2.1" }
 uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version = "2.3.0" }
 mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
+# Property-based tests of the age engine (test only, KIRO_USAGE.md).
+kotest-property = { group = "io.kotest", name = "kotest-property", version.ref = "kotest" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines-test" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutines-test" }
 play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "play-services-wearable" }
