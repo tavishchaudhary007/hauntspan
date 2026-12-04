@@ -113,11 +113,9 @@ fun GhostChatScreen(
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val greetTime = remember { System.currentTimeMillis() }
-    var sheetFor by remember { mutableStateOf<ChatMessage?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmBurn by remember { mutableStateOf(false) }
     val still = rememberChatStill()
-    sheetFor?.let { m -> ProvenanceSheet(m.traces, onDismiss = { sheetFor = null }) }
     // Settings may have changed in About (remember toggle, burned records): reload on open.
     LaunchedEffect(Unit) { viewModel.reload() }
 
@@ -174,12 +172,11 @@ fun GhostChatScreen(
             for (i in msgs.indices.reversed()) {
                 val msg = msgs[i]
                 item(key = "m_${msg.timeMs}_${i}_${msg.turn.role}", contentType = if (msg.labCard) "lab" else "bubble") {
+                    // No "i" on replies or lab cards (user request 4 Dec); how the lab works is explained in About.
                     if (msg.labCard) {
-                        LabResultCard(msg.turn.text, onOpen = { sheetFor = msg })
+                        LabResultCard(msg.turn.text)
                     } else {
-                        // A reply that used tools gets a small "i" in its top right corner (user request).
-                        Bubble(msg.turn.text, isUser = msg.turn.role == ChatTurn.ROLE_USER, timeMs = msg.timeMs, notice = msg.isNotice,
-                            onInfo = if (msg.traces.isNotEmpty()) ({ sheetFor = msg }) else null)
+                        Bubble(msg.turn.text, isUser = msg.turn.role == ChatTurn.ROLE_USER, timeMs = msg.timeMs, notice = msg.isNotice)
                     }
                 }
                 if (i == 0 || msgs[i - 1].visitStart != msg.visitStart) item(key = "h_${msg.visitStart}_$i", contentType = "header") { VisitHeader(msg.visitStart) }

@@ -862,3 +862,6 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
   A phone question at 16:57:40 still took 37.5 s: the first tools call worked, the next one was a 502.
 - `GhostDoctorClient`: tools and chat failures now log the time taken and the Worker's `tries` note (model, seconds, error
   kind only); a tools success logs its time. `GhostDoctorClientTest` 3 pass. Installed; not yet seen on a failure.
+- User request: the "i" is removed from tool replies and from the "From the lab (offline)" card, and the "Calculated in
+  the lab" sheet is no longer opened from the chat. About has a new "CALCULATED IN THE LAB" block under Ghost Doctor that
+  explains the on-phone age engine and the offline card. Built and installed; not looked at on the phone yet.

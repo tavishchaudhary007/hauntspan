@@ -143,6 +143,15 @@ fun AboutScreen(controls: AppControls, onOpenProbe: () -> Unit = {}) {
             com.watchage.ui.chat.ChatSettings()
         }
 
+        Block(
+            "CALCULATED IN THE LAB",
+            "When you ask the Ghost Doctor about your numbers, it does not guess them. It asks Hauntspan's age engine on this " +
+                "phone, the same one behind the pumpkin. The engine can give your current age, try a what-if change, compare two " +
+                "weeks, find the best next step, read each body part, look at a habit's history and check last night. " +
+                "The ghost only puts those results into words. Replies marked \"From the lab (offline)\" came straight from the " +
+                "engine, with no AI, when the ghost could not be reached. Only the results are sent, never your raw data."
+        )
+
         PortraitSettings()
 
         Block(

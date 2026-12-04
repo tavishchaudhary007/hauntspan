@@ -102,7 +102,7 @@ fun LabInfoIcon(onClick: () -> Unit) {
 
 /** An offline tool result: a plain card with no AI wording (GDT-4.4). */
 @Composable
-fun LabResultCard(text: String, onOpen: () -> Unit) {
+fun LabResultCard(text: String) {
     Column(
         Modifier
             .widthIn(max = 320.dp)
@@ -112,19 +112,8 @@ fun LabResultCard(text: String, onOpen: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        // Header and the "i" on one line (user request); the "Calculated in the lab" line is gone.
-        androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("From the lab (offline)", color = Muted, fontFamily = LabNotes, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            Box(
-                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onOpen)
-                    .semantics { role = Role.Button; contentDescription = "Calculated in the lab: see where the numbers came from" },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(Modifier.size(18.dp).clip(CircleShape).border(1.dp, Premium.Good, CircleShape), contentAlignment = Alignment.Center) {
-                    Text("i", color = Premium.Good, fontFamily = LabNotes, fontSize = 12.sp)
-                }
-            }
-        }
+        // No "i" here any more (user request 4 Dec); About explains how the lab works.
+        Text("From the lab (offline)", color = Muted, fontFamily = LabNotes, fontSize = 12.sp)
         Text(text, color = Premium.TextPrimary, fontSize = 15.sp, lineHeight = 22.sp)
     }
 }
@@ -233,7 +222,7 @@ private fun PreviewSheet() {
 @Composable
 private fun PreviewOfflineCard() {
     Box(Modifier.background(SheetBg).padding(16.dp), contentAlignment = Alignment.TopStart) {
-        LabResultCard("Best step: +2,000 steps/day steps, saving 0.8 years.", onOpen = {})
+        LabResultCard("Best step: +2,000 steps/day steps, saving 0.8 years.")
     }
 }
 
