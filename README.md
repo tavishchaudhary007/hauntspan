@@ -7,9 +7,28 @@ Built for Kiroween 2026 (Frankenstein category). The method follows `docs/SPEC.p
 ## What it is
 
 - Kotlin and Jetpack Compose, minSdk 29, Java 17. Room for the cache, WorkManager for sync.
-- Samsung Health Data SDK 1.1.0 (the `.aar` is in `app/libs`), read only, developer mode.
+- Samsung Health Data SDK 1.1.0 (the `.aar` is in `app/libs`), read only, developer mode. Health Connect is a second source; Samsung Health is tried first, and About shows which one is in use.
 - Nine habits are compared with health targets. Each adds or removes years. The result is a median and a likely range from a Monte Carlo run. All numbers live in `Evidence.kt` with their citations.
 - The ghost doctor narrates a weekly summary and answers questions. Only summary numbers leave the phone. It runs on a Cloudflare Worker (`worker/ghost_doctor/worker.js`); the Gemini key is a Worker secret, never in the app or the repo.
+
+## Screens
+
+- **Home**: the age on a ray-traced carved pumpkin, with dust and ghosts. Bad nights make the light inside flicker.
+- **Trends**: the age chart, pace dial, the Stitched Monster (tap a body part to see its habit) and the Heartbeat Requiem card.
+- **Breakdown**: one bar per habit and a detail page for each metric.
+- **Ghost Doctor**: a chat with Gemini function calling. Seven tools run on the phone against the age engine (current age, what-if, compare weeks, best next step, body parts, habit history, last night), at most 5 per message. It remembers past visits in Room unless you turn that off in About. When the Worker cannot be reached it answers from the engine alone, marked "From the lab (offline)". About explains this under "Calculated in the lab".
+- **Heartbeat Requiem**: 90 s of music made from your latest recorded night (Lyria through the Worker, organ fallback offline), with video export.
+- **Heart in a Jar**: a camera pulse reading that can stand in for a missing watch resting heart rate.
+- **Bedroom Ghosts**: the ghosts in your room, in AR (SceneView) or on a flat scene.
+- **Future Self**: a video call with yourself at an older age, in two futures (keep or change your habits). See below.
+
+## Future Self
+
+- **On-device call**: your photo aged on the phone with a GL shader, and Gemini Live's own voice.
+- **Real (lab) call**: a one-time setup (consent line, a short script video, a photo) goes to a GPU lab that ages the face (SAM), clones and ages your voice (Chatterbox, Parselmouth), animates it (LivePortrait) and lip-syncs it (MuseTalk). Clips come back as 25 FPS packed-alpha MP4 at 1440 x 1280. Gemini Live writes the replies.
+- The lab runs on **Colab** (T4, `lab-server/lab_server.ipynb`) or **Modal** (L4, `lab_modal/app.py`, weights in a Modal Volume). The phone only reaches it through the Worker (`/lab` and `/lab-modal`). Modal shuts the lab down after 10 idle minutes; the next call wakes it.
+- Preparation runs as a background job with a notification. A small capsule at the top says when your future self is ready. The opening greeting is cached on the phone for your exact looks-age and reused.
+- The phone keeps the recording and the rendered idle loop, voice and fillers in app-private storage (400 MB cap), so a lost lab session is restored without recording again. "Delete my face and voice" removes all of it, on the phone and in the lab. Under-18 faces are refused.
 
 ## Demo mode
 
@@ -65,7 +84,9 @@ curl.exe -s -o NUL -w "%{http_code}" -X POST https://ghost-doctor.YOU.workers.de
 curl.exe -s -o NUL -w "%{http_code}" -X POST https://ghost-doctor.YOU.workers.dev -H "X-App-Token: YOUR_TOKEN" --data-binary "@samples/too_big.json"
 ```
 
-The first two print `{"message": ...}`. The last two print `401` and `413`.
+The first two print `{"message": ...}`. The last two print `401` and `413`. `node worker/ghost_doctor/live_check.mjs` runs the same checks against the deployed Worker, reading the URL and token from `local.properties`.
+
+**If replies are slow or say "The spirits lost signal".** The Worker tries `gemini-3.5-flash`, then `gemini-flash-latest`. When both fail it answers 502 with a `tries` list (model, time, error kind), and the phone logs it under `GhostDoctorClient`. A `429` means the Gemini key is out of quota: put a key with free quota in `GEMINI_API_KEY`. The Future Self calls use the same key.
 
 **About the token.** `X-App-Token` only slows down casual abuse. The token ships inside the APK, so anyone who unpacks the app can find it. The Worker also accepts POST only, caps the body at 16 KB and the reply length, and logs errors only, never request bodies.
 
@@ -84,10 +105,22 @@ The watch shows the same pumpkin: a watch app, a Tile, a complication (the age, 
 
 Install over wireless ADB: on the watch turn on Developer options, ADB debugging and Debug over Wi-Fi, then `adb pair` and `adb connect` with the address it shows, and `adb install` both `wear-debug.apk` and `watchface-debug.apk`.
 
+The watch app shows the nine rooms as capsule cards in a round list; tapping a room opens its detail.
+
+## Build the APKs
+
+```
+.\gradlew :app:assembleDebug :wear:assembleDebug :watchface:assembleDebug
+```
+
+The APKs are in each module's `build\outputs\apk\debug\` folder. The phone APK carries `GHOST_DOCTOR_URL` and `GHOST_DOCTOR_TOKEN` from `local.properties`, so anyone with the APK can find them (see "About the token").
+
 ## Run the tests
 
 ```
 .\gradlew testDebugUnitTest
+node worker\ghost_doctor\test_worker.mjs
+cd lab-server; python -m pytest -q tests
 ```
 
 ## Credits

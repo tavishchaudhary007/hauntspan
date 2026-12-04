@@ -25,7 +25,8 @@ haunted house: carved pumpkins, ghosts, a ghost doctor. It is not medical advice
 | `watchface` | Watch Face Format face (no code). Only the age flickers, never the whole image |
 | `benchmark` | Macrobenchmark and Baseline Profile (needs a phone) |
 | `worker/ghost_doctor/worker.js` | Cloudflare Worker: Gemini calls, Live tokens, Lyria music relay, `/lab` relay |
-| `lab-server/` | The Colab GPU "lab" for the realistic Future Self call (FastAPI) |
+| `lab-server/` | The GPU "lab" for the realistic Future Self call (FastAPI), run on Colab or Modal |
+| `lab_modal/app.py` | Modal app `hauntspan-lab`: the same lab server on an L4, weights in a Volume, `/warm`, 10 min idle |
 | `scripts/`, `art/` | Blender bake scripts and art for the pumpkin stage |
 
 ## 3. Screens
@@ -33,9 +34,13 @@ haunted house: carved pumpkins, ghosts, a ghost doctor. It is not medical advice
 - **Home**: the age on a ray-traced carved pumpkin (Blender bake, blended at runtime), dust and ghosts on top.
 - **Trends**: equivalent-age chart, pace dial, haunted cards, the Stitched Monster collage, the Heartbeat Requiem card.
 - **Breakdown**: per-habit potion bars and metric detail pages.
-- **About**: settings (demo mode, haptics), credits, data notes, the AI disclosure lines.
+- **About**: settings (demo mode, haptics, data source), Ghost Doctor settings ("Doctor remembers me", "Burn the
+  records"), "Calculated in the lab", credits, data notes, the AI disclosure lines.
 - **Ghost Doctor chat**: Gemini through the Worker; only summary numbers leave the phone. Rules: summary JSON only,
-  never diagnose, "I can't tell from your data". Chat memory in Room.
+  never diagnose, "I can't tell from your data". Chat memory in Room. The `tools` route gives Gemini 7 phone-side tools
+  on the age engine (max 5 calls per message). The real age comes from the age setting, the same as the pumpkin. No "i"
+  buttons in the chat any more. Offline replies are marked "From the lab (offline)".
+- **Bedroom Ghosts**: AR (SceneView 2.2.1) or flat scene. **Health Connect** is a second data source after Samsung.
 - **Heartbeat Requiem**: a 90 s piece of music made from the latest recorded night (Lyria through the Worker, offline
   organ fallback), a phonograph screen, a music-player bar, MediaSession, video export with WorkManager.
 - **Heart in a Jar** (pulse screen).
@@ -51,7 +56,22 @@ haunted house: carved pumpkins, ghosts, a ghost doctor. It is not medical advice
     corner, PiP, captions off by default (word-timed live captions when on), a pumpkin with the looks age.
   - End card: "The line goes quiet."
 
-## 4. The lab (Colab)
+## 4a. Lab on Modal (current main path)
+
+- `Call (Modal)` button. The Worker's `/lab-modal` route forwards to `MODAL_LAB_URL` with `MODAL_LAB_TOKEN` (Worker
+  secrets). Deploy with `modal deploy lab_modal/app.py`; logs with `modal app logs hauntspan-lab`. Keep the 10 min idle
+  window until cold-start costs are measured. No extra GPU, CPU or RAM, no keep-alive.
+- A cold Modal wake takes 1 to 3 min. Preparation is a WorkManager job with a notification and an in-app ready capsule;
+  it waits for the wake (`/warm`, up to 5 min) before uploading.
+- The phone caches the recording, idle loop, voice and fillers (400 MB cap, exact looksAge and model versions) and
+  restores a lost session from them. The opening greeting is cached per exact looksAge.
+- Lab `GET /timings` gives the last 60 `/speak` timing reports (GPU wait apart from run time); `/health` shows free
+  RAM, VRAM and the GPU queue.
+- Reliability fixes (4 Dec): a deliberate cancel or cut-in is never a network failure; Gemini Live connects IPv4 first
+  (IPv6 kept), which cut the start from 33 to 63 s to under 1 s; a Gemini turn with no input never cuts in.
+- Open work is in `.kiro/specs/lab-call-startup-latency/` and `.kiro/specs/modal-lab-snapshots/`.
+
+## 4b. The lab on Colab
 
 - `lab-server/lab_server.ipynb` on a T4 GPU. Steps: 1 settings (`AGE_VOICE`, `IDLE_LIFE`), 2 code (upload
   `lab-server.zip` made by `python make_zip.py`), 3 Python 3.11 env, 4 weights (downloaded, never committed), 5 start
@@ -66,8 +86,11 @@ haunted house: carved pumpkins, ghosts, a ghost doctor. It is not medical advice
 
 ## 5. Secrets and safety (must keep)
 
-- Keys live only in Worker secrets (`GEMINI_API_KEY`, `APP_TOKEN`, `LAB_URL`, `LAB_TOKEN`), Colab secrets, or the
-  git-ignored `local.properties` (`GHOST_DOCTOR_URL`, `GHOST_DOCTOR_TOKEN`). Never in code, logs, the repo or the APK.
+- Keys live only in Worker secrets (`GEMINI_API_KEY`, `APP_TOKEN`, `LAB_URL`, `LAB_TOKEN`, `MODAL_LAB_URL`,
+  `MODAL_LAB_TOKEN`), Colab or Modal secrets, or the git-ignored `local.properties` (`GHOST_DOCTOR_URL`,
+  `GHOST_DOCTOR_TOKEN`). Never in code, logs or the repo. The app token does ship inside the phone APK, so a public APK
+  exposes it.
+- A Gemini `429` means the key is out of quota. Ghost Doctor and Future Self share `GEMINI_API_KEY`.
 - Lab: an under-18 face is refused; consent line recorded; "Delete my face and voice" wipes the lab session and the phone
   copies. Disclosure: "Future Self voice is your own voice, cloned and aged with AI."
 - Model weights are never committed.

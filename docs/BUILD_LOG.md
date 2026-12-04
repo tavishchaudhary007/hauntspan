@@ -865,3 +865,12 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 - User request: the "i" is removed from tool replies and from the "From the lab (offline)" card, and the "Calculated in
   the lab" sheet is no longer opened from the chat. About has a new "CALCULATED IN THE LAB" block under Ghost Doctor that
   explains the on-phone age engine and the offline card. Built and installed; not looked at on the phone yet.
+- 17:2x Ghost Doctor timing test: a temporary debug-only dump of the phone's tools request (removed again, not
+  committed) gave two real requests, 5.3 KB and 6.1 KB, with 15 and 17 messages, memory notes and 7 tools. On the
+  phone, one answer took 27.3 s. Replayed from the PC with parts removed (old messages, memory notes, 6 of 7 tools,
+  everything but the question), 2 runs each: 18 of 20 were 502 with `primary 429` (the new key's main-model quota was
+  already used up, partly by these tests) and the fallback 503 or a 25 s timeout. The 2 answers came from the fallback
+  in 8.0 s (full) and 3.8 s (no memory notes). So request size could not be tested; quota is the cause now.
+- Docs: README (screens, Future Self, Colab and Modal lab, slow-reply notes, building the APKs, the Worker and lab
+  tests) and `docs/AI_BRIEF.md` (Modal lab, Ghost Doctor tools and age source, new secrets, quota note) brought up to
+  date with the work since 2 Dec.
