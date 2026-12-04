@@ -1,13 +1,16 @@
 {
+  "version": "v1",
   "hooks": [
     {
-      "name": "Run unit tests on Kotlin save",
-      "event": "file:save",
-      "pattern": "**/*.kt",
-      "command": ".\\gradlew testDebugUnitTest",
-      "workingDirectory": "${workspaceRoot}",
-      "runInBackground": true,
-      "showOutput": "onFailure"
+      "name": "Kotlin unit tests on save",
+      "description": "After Kiro saves a Kotlin file in app/ or wear/, run that module's unit tests (scripts/kiro/hook_kotlin_tests.ps1). Failures go back to the agent.",
+      "trigger": "PostFileSave",
+      "matcher": "\\.kt$",
+      "action": {
+        "type": "command",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/kiro/hook_kotlin_tests.ps1"
+      },
+      "timeout": 1800
     }
   ]
 }

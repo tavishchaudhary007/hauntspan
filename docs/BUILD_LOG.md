@@ -874,3 +874,22 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 - Docs: README (screens, Future Self, Colab and Modal lab, slow-reply notes, building the APKs, the Worker and lab
   tests) and `docs/AI_BRIEF.md` (Modal lab, Ghost Doctor tools and age source, new secrets, quota note) brought up to
   date with the work since 2 Dec.
+
+## 4 Dec 2026: Kiro usage (hooks, custom agents, MCP, property tests) and KIRO_USAGE.md
+- Hook: `.kiro/hooks/on-save.json` rewritten to the current schema (v1, `PostFileSave`, `\.kt$`, command action) with
+  `scripts/kiro/hook_kotlin_tests.ps1` (module from the saved path, unit tests, log in `build/kiro-hooks/hook.log`).
+  The old `event: file:save` file was never read. Verified with Kiro CLI 3.5.0 `--v3`: a probe edit logged the event,
+  and an edit to `AgeModelPropertyTest.kt` ran `:app:testDebugUnitTest` (exit 0, 551 tests, 0 failures, 1 skipped).
+  Without `--v3`, non-interactive runs did not fire the hook.
+- Custom agents: `.kiro/agents/ghost-doctor-guardian.json` and `hauntspan-quality-guardian.json`, read-only, loading the
+  steering files and specs. `kiro-cli agent validate` passes. Each ran one real review; reports in `docs/kiro/`.
+  Markdown agent files failed `agent validate` on this CLI, so JSON is used.
+- MCP: `android-docs` (`uvx mcp-server-fetch`, allowed hosts developer.android.com, developer.samsung.com,
+  source.android.com, kotest.io) declared in both agents. Used: 2 and 1 fetch calls in the reviews. The workspace
+  `.kiro/settings/mcp.json` could not be written from the tool session (protected path).
+- Property tests: Kotest Property 5.9.1 added as a test-only dependency. `AgeModelPropertyTest` has 12 properties,
+  all pass. The shuffle property now also compares the range (gap found by the Quality Guardian). The Guardian's NaN
+  finding (a NaN metric average gives a NaN age) is confirmed by reading and left unfixed: no production change.
+  Python Hypothesis tests: 40 passed in `test_server.py` and `test_v2.py`.
+- Powers: none installed (none verified useful for this stack in time).
+- `KIRO_USAGE.md` written at the repo root.
