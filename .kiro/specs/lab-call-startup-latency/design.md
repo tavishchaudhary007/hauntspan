@@ -84,3 +84,30 @@ Labels: MEASURED (phone log 4 Dec 01:21-01:34, Modal), CODE (read from the code)
   returns the existing `say_<key>.mp4`), and the phone caches it by the same key (download 1 ms). Gemini said the same 69-character
   greeting both times, so both caches hit.
 - Tasks 19 and 21 need a call where you speak, `modal app logs hauntspan-lab`, and the Modal usage page.
+
+## Round 5 design (4 Dec, plan only)
+
+**Code facts (read, not measured)**
+- The lab has ONE GPU worker, first come first served (`GuardedPool`, `server.py`). A running stage cannot be stopped; a live reply
+  waits for the stage in progress. Background renders (`background_render`) already wait while `call_busy` and stop at their next
+  stage when a `/speak` arrives, but a stage already on the GPU runs to its end.
+- The warm-up line ("Hm.") is OFF (`LAB_WARMUP` is unset in `lab_modal/app.py`; default 0). So nothing warms the GPU kernels.
+  The earlier guess that a practice line delays the first reply was wrong for this deploy.
+- The phone starts `prerenderChips` (4 chips x each future, via `/prerender`) as soon as a preparation shows READY while the candle
+  screen is open (`LabController.kt`, `PreparePhase.READY`). Those renders can still be running when the call starts.
+- A tapped chip with no cached answer is sent to Gemini as a spoken question; its rendered answer is not stored as a chip.
+- The container that served the call was the same one all morning (started 11:21:51, still running): no crash or restart.
+  Session idle wipe is 15 min, so expiry does not explain "session none yet" either. Cause still unknown.
+
+**Changes (after approval)**
+1. Greeting in preparation: after the first future's lip-sync base and avatar are ready, `/prerender` the greeting for the selected
+   future only, download, validate, store (existing `LabCache.greeting`), then announce ready. Timeout then ready anyway.
+   Tell Gemini the greeting text was delivered (model turn in the setup history).
+2. Chips: delete the post-ready and post-call chip prerender. On a tapped uncached chip, ask Gemini as now and store the rendered
+   clips under the chip key. Cached chips still play at once.
+3. Priority: optional renders (greeting after the call is gone, chip none) leave only the second future's work; it checks
+   `call_busy` between stages and is not started while a reply is queued. Add queue-wait versus inference timing per stage.
+4. First-reply cause: one instrumented call with timestamps per stage in the lab log (queue wait, tts, age voice, motion, lip sync,
+   composite), run with chips disabled, then with LAB_WARMUP=1 for comparison. Decide from numbers.
+5. Lost session: log the session id the phone holds, each status result and its error (timeout, 404, 5xx) and the lab's
+   `/health` memory (RAM, VRAM) at each failure; recover by asking the lab for the existing session before any build.

@@ -78,3 +78,24 @@ No face or voice data goes to a new cloud store or Volume without the user's sep
   never delaying readiness; its GPU time counted in the cost report.
 - Snapshots: a separate test deployment, models only, normal loading kept, measured before production; idle window stays 10 min.
 - Voice: samples A-D plus fp16 and fp32; nothing changes until the user has listened. Voice identity and exact looksAge kept.
+
+## Round 5 (4 Dec, user decisions, plan shown, waiting for approval)
+
+- **GR-1 Greeting during preparation.** The selected future's opening greeting (one or two short sentences) is rendered during candle
+  preparation (foreground and background), downloaded and validated before "ready" is announced. A valid cached greeting (exact
+  looksAge, text hash, versions) is reused and never rendered again. Played at once after the call connects. If it fails or times
+  out, preparation still ends ready and the existing fallback (Gemini opens live) is used. Gemini is told the greeting was already
+  delivered (its text as a model turn) so it does not greet again.
+- **GR-2 Greeting as warm-up.** Measure whether the greeting render warms voice, aged voice, lip sync and composite as the old "Hm."
+  line did; if it does, the warm-up line is not added (LAB_WARMUP stays off), so no duplicate GPU work.
+- **CH-1 Chips on demand.** Keep the suggested questions and UI. Reuse any valid cached chip answer. An uncached chip is rendered when
+  tapped, then cached for later. No pre-rendering of chips after preparation or after calls. No wake of Modal only for chips.
+- **LP-1 Live replies first.** No optional render starts while a reply is queued or running; optional work pauses between GPU
+  stages; the /speak pile-up and cancellation fixes stay. Queue wait is logged apart from inference time.
+- **FR-1 First reply 29.4 s vs 11.5 s.** Find the cause by measurement (practice line, greeting and chip contention, second future,
+  cold kernels, avatar and matte cache, voice conditioning, queue wait). Not assumed to be fixed by the greeting cache.
+- **SL-1 Lab session lost.** Find why the lab did not answer after the call and the session was "none yet". Check GPU and system
+  memory, crashes, restarts, expiry, network timeouts, background concurrency. A failed status request never starts a build; first
+  establish whether the existing session is recoverable.
+- **VR-1 Verification.** Measure extra candle time, GPU time saved by dropping chip pre-rendering, first-reply latency and Modal cost.
+  Models, 25 FPS, resolution, quality, privacy and resources unchanged.

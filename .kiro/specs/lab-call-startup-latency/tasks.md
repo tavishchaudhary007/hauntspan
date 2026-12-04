@@ -17,3 +17,11 @@
 - [ ] 9. Avatar features on the phone (only after the privacy approval).
 - [ ] 10. P6 snapshots (spec modal-lab-snapshots), then idle-window comparison.
 - [ ] 11. Tasks 19 and 21 with the phone, Colab and Modal.
+
+## Round 5 (waiting for approval; one at a time)
+- [x] 12. (4 Dec, 3 tests, not deployed; also `GET /timings`) Lab: per-stage queue-wait and inference timing in `[speak]` lines; lab RAM and VRAM in `/health`.
+- [ ] 13. Phone: log session id, status errors and recovery decision when the lab does not answer; ask for the existing session before any build.
+- [ ] 14. Phone: stop chip pre-rendering after ready and after calls; store the answer of a tapped uncached chip.
+- [ ] 15. Phone and lab: greeting rendered in preparation for the selected future, validated before ready, fallback on failure, Gemini told it was delivered.
+- [ ] 16. Measure: first reply with chips off, with and without LAB_WARMUP=1; decide on warm-up from the numbers.
+- [ ] 17. BUILD_LOG entries and the cost report (GPU seconds, Modal cost).

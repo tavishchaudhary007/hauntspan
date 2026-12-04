@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import asyncio
+import collections
 import concurrent.futures as cf
 import hashlib
 import hmac
@@ -200,12 +201,24 @@ class GuardedPool(timing.CtxPool):
                         return r
         return None
 
+    # Spec lab-call-startup-latency task 12: how long each GPU job waited for the one GPU worker (submit to start). Only seconds and
+    # the function name, never a path or text. A bounded list; the live-reply wait behind a running stage is read from it.
+    WAITS_KEEP = 400
+    waits: "collections.deque" = collections.deque(maxlen=WAITS_KEEP)
+
     def submit(self, fn, /, *args, **kwargs):
+        t_submit = time.time()
+        name = getattr(fn, "__name__", "job")
+
         def guarded(*a, **kw):
+            t_start = time.time()
             r = self._hit(list(a) + list(kw.values()))
             if r is not None:
                 raise Cancelled(Path(r).name[:6])
-            return fn(*a, **kw)
+            try:
+                return fn(*a, **kw)
+            finally:
+                GuardedPool.waits.append((t_start, round(t_start - t_submit, 3), round(time.time() - t_start, 3), name))
         return super().submit(guarded, *args, **kwargs)
 
 
@@ -427,9 +440,36 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
 
     # ------------------------------------------------------------------ health
 
+    recent_timings: collections.deque = collections.deque(maxlen=60)
+
+    def memory_now() -> dict:
+        """Task 12: RAM and VRAM now, numbers only (to read why a lab stopped answering)."""
+        out: dict = {}
+        try:
+            info = {}
+            for line in Path("/proc/meminfo").read_text().splitlines()[:6]:
+                k, v = line.split(":", 1); info[k] = int(v.split()[0])
+            out["ram_free_mb"] = info.get("MemAvailable", 0) // 1024
+            out["ram_total_mb"] = info.get("MemTotal", 0) // 1024
+        except Exception:      # noqa: BLE001 - not on this system
+            pass
+        try:
+            free = getattr(models, "free_vram_bytes", None)
+            if free is not None:
+                out["vram_free_mb"] = int(free() // 1e6)
+        except Exception:      # noqa: BLE001
+            pass
+        return out
+
     @app.get("/health", dependencies=[Depends(auth)])
     def health() -> dict:
-        return {**models.status(), "versions": cache_versions(), "speak_fallback_s": sentence_timeout, "warmup": dict(warm)}
+        return {**models.status(), "versions": cache_versions(), "speak_fallback_s": sentence_timeout, "warmup": dict(warm),
+                "memory": memory_now(), "gpu_queue": gpu._work_queue.qsize()}
+
+    @app.get("/timings", dependencies=[Depends(auth)])
+    def get_timings() -> list:
+        """Task 12: the last /speak timing reports (stage seconds, GPU wait, VRAM peak). No text, no ids beyond a short tag."""
+        return list(recent_timings)
 
     @app.get("/flags", dependencies=[Depends(auth)])
     def get_flags() -> dict:
@@ -1351,7 +1391,13 @@ def create_app(models: Models, store: SessionStore, token: str, sentence_timeout
                 snap["marks"]["clip_ready"] = round(first_clip, 3)
             report = {"state": job.state, "total": round(time.time() - t_job, 3), "stages": {k: round(v, 3) for k, v in totals.items() if v >= 0.005},
                       "sub": snap["sub"], "calls": snap["calls"], "marks": snap["marks"], "vram_peak_gb": timing.vram_peak_gb(), "flags": flags.snapshot(), "batches": warm.get("batches")}
+            # Task 12: the time this request's GPU jobs waited for the one GPU worker, apart from their run time.
+            mine = [w for w in list(GuardedPool.waits) if w[0] >= t_job - 1.0]
+            report["gpu_wait"] = {"jobs": len(mine), "wait_total": round(sum(w[1] for w in mine), 3),
+                                  "wait_max": round(max((w[1] for w in mine), default=0.0), 3),
+                                  "run_total": round(sum(w[2] for w in mine), 3)}
             print(f"[speak] {tag0} timing {json.dumps(report)}", flush=True)
+            recent_timings.append({"at": round(time.time(), 1), "tag": tag0, **report})
             scope.__exit__(None, None, None)
 
     @app.post("/speak", dependencies=[Depends(auth)])

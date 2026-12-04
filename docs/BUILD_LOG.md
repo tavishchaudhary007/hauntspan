@@ -835,3 +835,13 @@ Colab T4, one sentence, warm, with today's defaults (frame queue and matte cache
 - Causes (code): (1) the job's lab client times out in 10 s, but a cold Modal lab answers its first request only after 1-3 min, so the upload failed and the job sat in WorkManager's retry backoff with the screen on "sending"; (2) the app was reinstalled while the job ran, and nothing noticed a stored running phase with no live job. The screen follows the stored phase, so every Call tap opened it.
 - Fix: before uploading to Modal the job waits for the lab to wake with the existing `/warm` (up to 5 min, the same wake the call pays; no extra GPU), and logs the wait. When Future Self opens, a stored running phase with no live WorkManager job is recovered: with a session it is queued again (it only polls that session: no upload, no build); without one it ends as failed and the user decides (never rebuilt on its own). The job logs each run and attempt.
 - Tests: `PrepareCoreTest` 24 pass. APK installed 03:1x. Not yet seen working in a call.
+
+## 4 Dec 2026: lab-call-startup-latency task 12 (lab timing, GPU wait, memory)
+- User approved tasks 12 to 17 with conditions (greeting in preparation for the selected future, chips only on tap and never waking
+  Modal, live replies first, controlled first-reply comparisons, check the existing session before any rebuild). Spec round 5 updated.
+- `lab-server/server.py`: `GuardedPool` now records, per GPU job, the wait for the one GPU worker (submit to start) and the run time.
+  The `/speak` timing report has `gpu_wait` (jobs, wait_total, wait_max, run_total). `GET /timings` lists the last 60 reports
+  (no text), so the numbers no longer depend on `modal app logs`, whose stream stopped before the call on 4 Dec.
+  `/health` now has `memory` (RAM and VRAM free, numbers only) and `gpu_queue`.
+- Tests: `tests/test_timings_report.py` 3 pass; with `test_no_answer.py` and `test_prep_cancel.py` 17 pass.
+- Not deployed, not run on Modal. Measured nothing yet; the maximum wait behind a running stage comes from `gpu_wait.wait_max` on calls.
